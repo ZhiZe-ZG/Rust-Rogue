@@ -245,9 +245,8 @@ pub(crate) unsafe fn quaff(
     last_pick: &crate::command_dispatch::CommandValue<Option<ThingId>>,
     mpos: &std::sync::atomic::AtomicI32,
     msg_esc: &std::sync::atomic::AtomicU8,
-    n_objs: *mut i32,
     pack_used: &std::sync::Mutex<[u8; 26]>,
-    inv_describe: u8,
+    inv_describe: bool,
     arm_info: &[ObjInfo],
     ring_info: &[ObjInfo],
     scr_info: &[ObjInfo],
@@ -258,7 +257,7 @@ pub(crate) unsafe fn quaff(
     // Input/output can reenter metadata updates. Borrow an owned snapshot for
     // naming rather than the mutable potion table across those callbacks.
     let pot_names = (&*pot_info).to_vec();
-    let Some(obj) = get_item_id("quaff", ItemFilter::Category(ItemType::POTION), dungeon, after, again, l_last_comm, l_last_dir, l_last_pick, last_comm, last_dir, last_pick, mpos, msg_esc, n_objs, terse, inv_describe, arm_info, &pot_names, ring_info, scr_info, weap_info, ws_info) else {
+    let Some(obj) = get_item_id("quaff", ItemFilter::Category(ItemType::POTION), dungeon, after, again, l_last_comm, l_last_dir, l_last_pick, last_comm, last_dir, last_pick, mpos, msg_esc, terse, inv_describe, arm_info, &pot_names, ring_info, scr_info, weap_info, ws_info).selected() else {
         return;
     };
     let mut show = false;

@@ -14,7 +14,7 @@ use crate::entity::chase::roomin;
 use crate::entity::player::MonsterFlags;
 use crate::game::globals::{
     after, in_shell, inv_type, oldpos, oldrp, playing,
-    q_comm, seed, to_death,
+    seed, to_death,
 };
 use crate::init::{init_colors, init_materials, init_names, init_player, init_probs, init_stones};
 use crate::machdep::{init_check, open_score, setup};
@@ -267,12 +267,12 @@ pub unsafe fn main_loop_step() {
 /// quit:
 /// Have player make certain, then exit.
 ///
-/// Uses dungeon-owned purse/repeat state, q_comm, to_death, and UI message position.
-pub unsafe fn quit() {
+/// Uses dungeon-owned purse/repeat state, to_death, and UI message position.
+pub unsafe fn quit(from_command: bool) {
     /*
      * Reset the signal in case we got here via an interrupt
      */
-    if q_comm == 0 {
+    if !from_command {
         crate::ui::terminal::UI.set_mpos(0);
     }
     let old_cursor = crate::ui::terminal::UI.cursor_pos();

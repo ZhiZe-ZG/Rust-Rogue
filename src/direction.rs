@@ -1,5 +1,18 @@
 use glam::IVec2;
 
+/// The requested direction remains separate from a confusion-adjusted vector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DirectionChoice {
+    pub direction: Direction,
+    pub delta: IVec2,
+}
+
+impl DirectionChoice {
+    pub const fn new(direction: Direction) -> Self {
+        Self { direction, delta: direction.delta() }
+    }
+}
+
 /// A normalized movement direction used by command and run handling.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Direction {

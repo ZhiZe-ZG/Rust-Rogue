@@ -108,8 +108,7 @@ pub unsafe fn ring_on(
     last_dir: &crate::command_dispatch::CommandValue<Direction>,
     last_pick: &crate::command_dispatch::CommandValue<Option<ThingId>>,
     msg_esc: &std::sync::atomic::AtomicU8,
-    n_objs: *mut i32,
-    inv_describe: u8,
+    inv_describe: bool,
     arm_info: &[ObjInfo],
     pot_info: &[ObjInfo],
     ring_info: &[ObjInfo],
@@ -118,7 +117,7 @@ pub unsafe fn ring_on(
     ws_info: &[ObjInfo],
     max_stats: &std::sync::RwLock<Stats>,
 ) {
-    let Some(obj) = get_item_id("put on", ItemFilter::Category(ItemType::RING), dungeon, after, again, l_last_comm, l_last_dir, l_last_pick, last_comm, last_dir, last_pick, mpos, msg_esc, n_objs, terse, inv_describe, arm_info, pot_info, ring_info, scr_info, weap_info, ws_info) else {
+    let Some(obj) = get_item_id("put on", ItemFilter::Category(ItemType::RING), dungeon, after, again, l_last_comm, l_last_dir, l_last_pick, last_comm, last_dir, last_pick, mpos, msg_esc, terse, inv_describe, arm_info, pot_info, ring_info, scr_info, weap_info, ws_info).selected() else {
         return;
     };
     if !matches!(
@@ -192,7 +191,7 @@ pub unsafe fn ring_off(
     dungeon: &Dungeon,
     terse: u8,
     mpos: &std::sync::atomic::AtomicI32,
-    inv_describe: u8,
+    inv_describe: bool,
     arm_info: &[ObjInfo],
     pot_info: &[ObjInfo],
     ring_info: &[ObjInfo],

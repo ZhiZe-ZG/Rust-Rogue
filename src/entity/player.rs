@@ -907,7 +907,6 @@ pub unsafe fn do_move(
     passgo: *const u8,
     runch: *mut crate::direction::Direction,
     oldpos: *const IVec2,
-    take: *mut u8,
     count: &std::sync::atomic::AtomicI32,
     no_command: *mut i32,
     group: &std::sync::atomic::AtomicI32,
@@ -921,7 +920,8 @@ pub unsafe fn do_move(
     fight_flush: *const u8,
     monsters: *mut [MonsterInfo; 26],
     e_levels: *const [i32; 21],
-) {
+) -> Option<u8> {
+    let mut pickup = None;
     let mut next_pos = IVec2 { x: 0, y: 0 };
     let mut current_dy = dy;
     let mut current_dx = dx;
@@ -933,7 +933,7 @@ pub unsafe fn do_move(
     if *no_move != 0 {
         *no_move -= 1;
         msg_str("you are still stuck in the bear trap");
-        return;
+        return None;
     }
 
     if player_has(MonsterFlags::HUH, dungeon) && random.rnd(5) != 0
@@ -943,7 +943,7 @@ pub unsafe fn do_move(
             *after = false as u8;
             *running = false as u8;
             *to_death = false as u8;
-            return;
+            return None;
         }
     } else {
         next_pos.y = hero.y + current_dy;
@@ -963,7 +963,7 @@ pub unsafe fn do_move(
             }
             *running = false as u8;
             *after = false as u8;
-            return;
+            return None;
         }
         break;
     }
@@ -971,7 +971,7 @@ pub unsafe fn do_move(
     if diag_ok(hero, next_pos, dungeon) == 0 {
         *after = false as u8;
         *running = false as u8;
-        return;
+        return None;
     }
 
     if *running != 0 && coord_eq(hero, next_pos) {
@@ -990,7 +990,7 @@ pub unsafe fn do_move(
         }
     } else if player_has(MonsterFlags::HELD, dungeon) && ch != b'F' as u8 {
         msg_str("you are being held");
-        return;
+        return None;
     }
     match ch {
         SPACE | H_WALL | V_WALL => {
@@ -1008,7 +1008,7 @@ pub unsafe fn do_move(
             let trap = be_trapped(next_pos, dungeon, random, running, count, no_move,
                 no_command, group, has_hit, weap_info, to_death, terse, max_stats);
             if trap == TrapType::Door || trap == TrapType::Teleport {
-                return;
+                return None;
             }
             move_stuff(&mut next_pos, fl, dungeon, random, oldpos);
         }
@@ -1031,7 +1031,7 @@ pub unsafe fn do_move(
                     count, quiet, has_hit, to_death, kamikaze, vf_hit, fight_flush,
                     monsters, weap_info, e_levels);
             } else {
-                *take = ch;
+                pickup = Some(ch);
                 move_stuff(&mut next_pos, fl, dungeon, random, oldpos);
             }
         }
@@ -1043,12 +1043,13 @@ pub unsafe fn do_move(
                     monsters, weap_info, e_levels);
             } else {
                 if ch != STAIRS {
-                    *take = ch;
+                    pickup = Some(ch);
                 }
                 move_stuff(&mut next_pos, fl, dungeon, random, oldpos);
             }
         }
     }
+    pickup
 }
 
 #[cfg(test)]
@@ -1063,6 +1064,41 @@ mod tests {
     }
 
     /// Attaching then detaching a pack handle preserves the remaining order.
+    #[test]
+    fn blocked_movement_returns_no_pickup_code() {
+        let dungeon = Dungeon::empty();
+        let mut random = crate::rnd::RNG.lock().unwrap();
+        let mut firstmove = 1;
+        let mut no_move = 0;
+        let mut after = 1;
+        let mut running = 0;
+        let mut to_death = 0;
+        let passgo = 0;
+        let mut runch = crate::direction::Direction::None;
+        let oldpos = dungeon.player.pos();
+        let mut no_command = 0;
+        let mut has_hit = 0;
+        let mut kamikaze = 0;
+        let mut vf_hit = 0;
+        let fight_flush = 0;
+        let terse = 0;
+        unsafe {
+            let result = do_move(-100, -100, &dungeon, &mut random,
+                &raw mut firstmove, &raw mut no_move, &raw mut after,
+                &raw mut running, &raw mut to_death, &raw const passgo,
+                &raw mut runch, &oldpos, &dungeon.command_state.count,
+                &raw mut no_command, &dungeon.group, &raw mut has_hit,
+                &raw const crate::game::globals::weap_info, &terse,
+                &dungeon.player.max_stats, &dungeon.player.quiet,
+                &raw mut kamikaze, &raw mut vf_hit, &fight_flush,
+                &raw mut crate::game::globals::monsters, &crate::game::globals::e_levels);
+            assert_eq!(result, None);
+        }
+        assert_eq!(after, 0);
+        assert_eq!(firstmove, 0);
+        assert_eq!(dungeon.player.pos(), oldpos);
+    }
+
     #[test]
     fn attach_detach_pack_preserves_order() {
         let _guard = serial();

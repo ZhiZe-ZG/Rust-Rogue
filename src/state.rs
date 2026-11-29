@@ -121,6 +121,8 @@ pub struct GameSnapshot {
     pub got_ltc: bool,
     pub has_hit: bool,
     pub in_shell: bool,
+    /// Compatibility-only scratch fields: accepted but never restored.
+    #[serde(default)]
     pub inv_describe: bool,
     pub jump: bool,
     pub kamikaze: bool,
@@ -129,6 +131,7 @@ pub struct GameSnapshot {
     pub msg_esc: bool,
     pub passgo: bool,
     pub playing: bool,
+    #[serde(default)]
     pub q_comm: bool,
     pub running: bool,
     pub save_msg: bool,
@@ -139,8 +142,10 @@ pub struct GameSnapshot {
     pub tombstone: bool,
     pub wizard: i32,
     pub pack_used: [u8; 26],
+    #[serde(default)]
     pub dir_ch: Direction,
     pub runch: Direction,
+    #[serde(default)]
     pub take: u8,
 
     // ── strings / string tables ─────────────────────────────────────────
@@ -169,6 +174,7 @@ pub struct GameSnapshot {
     pub l_last_dir: Direction,
     pub last_comm: Command,
     pub last_dir: Direction,
+    #[serde(default)]
     pub n_objs: i32,
     pub ntraps: i32,
     pub hungry_state: i32,
@@ -199,6 +205,7 @@ pub struct GameSnapshot {
     /// Retained for save compatibility; restoration uses fixed thresholds.
     #[serde(default)]
     pub e_levels: Vec<i32>,
+    #[serde(default)]
     pub delta: IVec2,
     pub oldpos: IVec2,
 
@@ -451,15 +458,15 @@ unsafe fn build_snapshot() -> GameSnapshot {
         got_ltc: got_ltc != 0,
         has_hit: has_hit != 0,
         in_shell: in_shell != 0,
-        inv_describe: inv_describe != 0,
+        inv_describe: true,
         jump: jump != 0,
         kamikaze: kamikaze != 0,
         lower_msg: crate::ui::terminal::UI.lower_msg_enabled(),
-        move_on: move_on != 0,
+        move_on: DUNGEON.command_state.move_on.get(),
         msg_esc: crate::ui::terminal::UI.msg_esc_enabled(),
         passgo: passgo != 0,
         playing: playing != 0,
-        q_comm: q_comm != 0,
+        q_comm: false,
         running: running != 0,
         save_msg: crate::ui::terminal::UI.save_msg_enabled(),
         see_floor: see_floor != 0,
@@ -469,9 +476,9 @@ unsafe fn build_snapshot() -> GameSnapshot {
         tombstone: tombstone != 0,
         wizard: crate::wizard::wizard_mode(),
         pack_used: *DUNGEON.player.pack_used.lock().unwrap_or_else(|poison| poison.into_inner()),
-        dir_ch,
+        dir_ch: Direction::None,
         runch,
-        take,
+        take: 0,
 
         file_name: crate::game::globals::file_name(),
         huh: crate::ui::terminal::UI.huh_string(),
@@ -493,7 +500,7 @@ unsafe fn build_snapshot() -> GameSnapshot {
         l_last_dir: DUNGEON.command_state.l_last_dir.get(),
         last_comm: DUNGEON.command_state.last_comm.get(),
         last_dir: DUNGEON.command_state.last_dir.get(),
-        n_objs,
+        n_objs: 0,
         ntraps: DUNGEON.ntraps(),
         hungry_state: DUNGEON.player.hungry_state.load(std::sync::atomic::Ordering::Relaxed),
         inpack: DUNGEON.player.inpack.load(std::sync::atomic::Ordering::Relaxed),
@@ -515,7 +522,7 @@ unsafe fn build_snapshot() -> GameSnapshot {
         vf_hit,
         seed,
         e_levels: e_levels.to_vec(),
-        delta,
+        delta: IVec2::ZERO,
         oldpos,
 
         monster_stats,
@@ -596,15 +603,13 @@ unsafe fn apply_snapshot(s: GameSnapshot) {
     set_flag!(got_ltc);
     set_flag!(has_hit);
     set_flag!(in_shell);
-    set_flag!(inv_describe);
     set_flag!(jump);
     set_flag!(kamikaze);
     crate::ui::terminal::UI.lower_msg.store(s.lower_msg as u8, std::sync::atomic::Ordering::Relaxed);
-    set_flag!(move_on);
+    DUNGEON.command_state.move_on.set(s.move_on);
     crate::ui::terminal::UI.msg_esc.store(s.msg_esc as u8, std::sync::atomic::Ordering::Relaxed);
     set_flag!(passgo);
     set_flag!(playing);
-    set_flag!(q_comm);
     set_flag!(running);
     crate::ui::terminal::UI.save_msg.store(s.save_msg as u8, std::sync::atomic::Ordering::Relaxed);
     set_flag!(see_floor);
@@ -615,9 +620,7 @@ unsafe fn apply_snapshot(s: GameSnapshot) {
     set_flag!(tombstone);
     crate::wizard::set_wizard_mode(s.wizard);
     *DUNGEON.player.pack_used.lock().unwrap_or_else(|poison| poison.into_inner()) = s.pack_used;
-    dir_ch = s.dir_ch;
     runch = s.runch;
-    take = s.take;
 
     // ── strings / string tables ─────────────────────────────────────────
     crate::game::globals::set_file_name(s.file_name);
@@ -680,7 +683,6 @@ unsafe fn apply_snapshot(s: GameSnapshot) {
     DUNGEON.command_state.l_last_dir.set(s.l_last_dir);
     DUNGEON.command_state.last_comm.set(s.last_comm);
     DUNGEON.command_state.last_dir.set(s.last_dir);
-    n_objs = s.n_objs;
     DUNGEON.set_ntraps(s.ntraps);
     DUNGEON.player.hungry_state.store(s.hungry_state, std::sync::atomic::Ordering::Relaxed);
     DUNGEON.player.inpack.store(s.inpack, std::sync::atomic::Ordering::Relaxed);
@@ -705,7 +707,6 @@ unsafe fn apply_snapshot(s: GameSnapshot) {
     DUNGEON.player.quiet.store(s.quiet, std::sync::atomic::Ordering::Relaxed);
     vf_hit = s.vf_hit;
     seed = s.seed;
-    delta = s.delta;
     oldpos = s.oldpos;
 
     // ── in-place tables ─────────────────────────────────────────────────
@@ -1015,6 +1016,18 @@ mod tests {
         assert_eq!(back.pot_info[0].guess.as_deref(), Some("fizzy"));
         assert!(back.pot_info[0].know);
 
+        let without_scratch = text.lines()
+            .filter(|line| !["inv_describe:", "take:", "q_comm:", "n_objs:", "dir_ch:", "delta:"]
+                .iter().any(|field| line.trim_start().starts_with(field)))
+            .collect::<Vec<_>>().join("\n");
+        let missing_scratch: GameSnapshot = ron::de::from_str(&without_scratch)
+            .expect("accept saves without transient compatibility fields");
+        assert_eq!(missing_scratch.take, 0);
+        assert_eq!(missing_scratch.n_objs, 0);
+        assert_eq!(missing_scratch.dir_ch, Direction::None);
+        assert_eq!(missing_scratch.delta, IVec2::ZERO);
+        assert!(missing_scratch.move_on);
+
         // Older saves include the removed score-suppression field. Serde
         // ignores it, and newly written snapshots must not reintroduce it.
         assert!(!text.contains("noscore:"));
@@ -1050,5 +1063,32 @@ mod tests {
         assert!(missing.a_class.is_empty());
         assert!(missing.e_levels.is_empty());
         assert!(missing.inv_t_names.is_empty());
+    }
+
+    #[test]
+    fn legacy_scratch_overrides_are_ignored_but_move_on_is_restored() {
+        unsafe {
+            // Restore the complete original snapshot after exercising the
+            // compatibility boundary, rather than leaving state for other tests.
+            let original = build_snapshot();
+            let mut legacy = build_snapshot();
+            legacy.inv_describe = false;
+            legacy.take = b'!';
+            legacy.q_comm = true;
+            legacy.n_objs = 99;
+            legacy.dir_ch = Direction::West;
+            legacy.delta = IVec2::new(99, 99);
+            legacy.move_on = true;
+            apply_snapshot(legacy);
+            let restored = build_snapshot();
+            apply_snapshot(original);
+            assert!(restored.inv_describe);
+            assert_eq!(restored.take, 0);
+            assert!(!restored.q_comm);
+            assert_eq!(restored.n_objs, 0);
+            assert_eq!(restored.dir_ch, Direction::None);
+            assert_eq!(restored.delta, IVec2::ZERO);
+            assert!(restored.move_on);
+        }
     }
 }

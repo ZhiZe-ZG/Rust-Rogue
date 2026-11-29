@@ -253,7 +253,7 @@ const SYLLS: &[&str] = &[
 
 // ─── Extern C globals ────────────────────────────────────────────────────────
 
-use crate::game::globals::{a_class, inv_describe, terse};
+use crate::game::globals::{a_class, terse};
 
 // ─── Exported functions ───────────────────────────────────────────────────────
 
@@ -277,7 +277,7 @@ pub unsafe fn init_player() {
         o.o_count = 1;
     });
     add_pack_id(Some(food), true, &DUNGEON, &DUNGEON.player.inpack, &DUNGEON.player.pack_used,
-        terse, inv_describe, &arm_names, &pot_names, &ring_names, &scr_names,
+        terse, true, &arm_names, &pot_names, &ring_names, &scr_names,
         &weap_names, &ws_names);
 
     // A suit of ring-mail armor
@@ -291,7 +291,7 @@ pub unsafe fn init_player() {
     });
     DUNGEON.player.set_armor_id(Some(armor));
     add_pack_id(Some(armor), true, &DUNGEON, &DUNGEON.player.inpack, &DUNGEON.player.pack_used,
-        terse, inv_describe, &arm_names, &pot_names, &ring_names, &scr_names,
+        terse, true, &arm_names, &pot_names, &ring_names, &scr_names,
         &weap_names, &ws_names);
 
     // A +1 mace
@@ -303,7 +303,7 @@ pub unsafe fn init_player() {
         o.o_flags.insert(ObjectFlags::KNOW);
     });
     add_pack_id(Some(mace_id), true, &DUNGEON, &DUNGEON.player.inpack, &DUNGEON.player.pack_used,
-        terse, inv_describe, &arm_names, &pot_names, &ring_names, &scr_names,
+        terse, true, &arm_names, &pot_names, &ring_names, &scr_names,
         &weap_names, &ws_names);
     DUNGEON.player.set_weapon_id(Some(mace_id));
 
@@ -315,7 +315,7 @@ pub unsafe fn init_player() {
         o.o_flags.insert(ObjectFlags::KNOW);
     });
     add_pack_id(Some(bow_id), true, &DUNGEON, &DUNGEON.player.inpack, &DUNGEON.player.pack_used,
-        terse, inv_describe, &arm_names, &pot_names, &ring_names, &scr_names,
+        terse, true, &arm_names, &pot_names, &ring_names, &scr_names,
         &weap_names, &ws_names);
 
     // Arrows
@@ -329,7 +329,7 @@ pub unsafe fn init_player() {
         o.o_flags.insert(ObjectFlags::KNOW);
     });
     add_pack_id(Some(arrow_id), true, &DUNGEON, &DUNGEON.player.inpack, &DUNGEON.player.pack_used,
-        terse, inv_describe, &arm_names, &pot_names, &ring_names, &scr_names,
+        terse, true, &arm_names, &pot_names, &ring_names, &scr_names,
         &weap_names, &ws_names);
 }
 

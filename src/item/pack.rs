@@ -101,7 +101,7 @@ pub unsafe fn add_pack_id(
     inpack: &AtomicI32,
     pack_used: &Mutex<[u8; 26]>,
     terse: u8,
-    inv_describe: u8,
+    inv_describe: bool,
     arm_info: &[ObjInfo],
     pot_info: &[ObjInfo],
     ring_info: &[ObjInfo],
@@ -405,7 +405,7 @@ mod tests {
         used.lock().unwrap()[0] = 1;
         let last_pick = crate::command_dispatch::CommandValue::new(None);
         unsafe {
-            add_pack_id(Some(incoming), true, &dungeon, &inpack, &used, 0, 1, &[], &[], &[], &[], &[], &[]);
+            add_pack_id(Some(incoming), true, &dungeon, &inpack, &used, 0, true, &[], &[], &[], &[], &[], &[]);
             assert_eq!(inpack.load(Ordering::Relaxed), MAXPACK);
             assert_eq!(dungeon.player.pack(), vec![stack]);
             assert!(!dungeon.objects.contains(incoming));
@@ -424,6 +424,38 @@ mod tests {
         assert_eq!(inpack.load(Ordering::Relaxed), MAXPACK - 1);
         assert_eq!(*used.try_lock().unwrap(), [0; 26]);
         assert!(dungeon.player.pack().is_empty());
+    }
+
+    #[test]
+    fn inventory_returns_a_local_filtered_count() {
+        let dungeon = Dungeon::empty();
+        let food = dungeon.objects.insert(Thing::object(ThingObject {
+            o_type: ItemType::Food,
+            o_count: 1,
+            ..ThingObject::default()
+        }));
+        let msg_esc = std::sync::atomic::AtomicU8::new(0);
+        unsafe {
+            assert_eq!(inventory(&[food], ItemFilter::Any, &dungeon, &msg_esc, 0, true,
+                &[], &[], &[], &[], &[], &[]), 1);
+            assert_eq!(inventory(&[food], ItemFilter::Category(ItemType::WEAPON), &dungeon,
+                &msg_esc, 0, true, &[], &[], &[], &[], &[], &[]), 0);
+            assert_eq!(inventory(&[], ItemFilter::Any, &dungeon, &msg_esc, 0, true,
+                &[], &[], &[], &[], &[], &[]), 0);
+        }
+        assert_eq!(msg_esc.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn selection_outcomes_do_not_share_a_count_side_channel() {
+        let dungeon = Dungeon::empty();
+        let id = dungeon.objects.new_item_id();
+        assert_eq!(ItemSelection::Selected(id).selected(), Some(id));
+        for failure in [ItemSelection::Empty, ItemSelection::Cancelled, ItemSelection::RepeatExhausted] {
+            assert_eq!(failure.selected(), None);
+        }
+        assert_ne!(ItemSelection::Empty, ItemSelection::Cancelled);
+        assert_ne!(ItemSelection::Empty, ItemSelection::RepeatExhausted);
     }
 
     #[test]
@@ -511,7 +543,7 @@ mod tests {
                 ..ThingObject::default()
             }));
             dungeon.with_level_mut(|level| level.add_item(food));
-            add_pack_id(None, true, &dungeon, &inpack, &pack_used, 0, 1, &[], &[], &[], &[], &[], &[]);
+            add_pack_id(None, true, &dungeon, &inpack, &pack_used, 0, true, &[], &[], &[], &[], &[], &[]);
             assert_eq!(dungeon.player.pack(), vec![food]);
             assert_eq!(floor_item(&dungeon), None);
             assert_eq!(inpack.load(Ordering::Relaxed), 1);
@@ -519,7 +551,7 @@ mod tests {
                 .with_object(food, |obj| obj.o_flags.contains(ObjectFlags::FOUND))
                 .unwrap());
 
-            add_pack_id(None, true, &dungeon, &inpack, &pack_used, 0, 1, &[], &[], &[], &[], &[], &[]);
+            add_pack_id(None, true, &dungeon, &inpack, &pack_used, 0, true, &[], &[], &[], &[], &[], &[]);
             assert_eq!(dungeon.objects.with_object(food, |obj| obj.o_count), Some(1));
             assert_eq!(dungeon.player.pack(), vec![food]);
 
@@ -530,7 +562,7 @@ mod tests {
                 ..ThingObject::default()
             }));
             dungeon.with_level_mut(|level| level.add_item(weapon));
-            add_pack_id(None, true, &dungeon, &inpack, &pack_used, 0, 1, &[], &[], &[], &[], &[], &[]);
+            add_pack_id(None, true, &dungeon, &inpack, &pack_used, 0, true, &[], &[], &[], &[], &[], &[]);
             assert_eq!(dungeon.player.pack(), vec![food, weapon]);
             assert_eq!(floor_item(&dungeon), None);
             assert_eq!(inpack.load(Ordering::Relaxed), 2);
@@ -544,7 +576,7 @@ mod tests {
                 ..ThingObject::default()
             }));
             dungeon.with_level_mut(|level| level.add_item(more_food));
-            add_pack_id(None, true, &dungeon, &inpack, &pack_used, 0, 1, &[], &[], &[], &[], &[], &[]);
+            add_pack_id(None, true, &dungeon, &inpack, &pack_used, 0, true, &[], &[], &[], &[], &[], &[]);
             assert_eq!(dungeon.player.pack(), vec![food, weapon]);
             assert_eq!(floor_item(&dungeon), None);
             assert_eq!(dungeon.objects.with_object(food, |obj| obj.o_count), Some(2));
@@ -561,7 +593,7 @@ pub unsafe fn pack_room_id(
     dungeon: &Dungeon,
     inpack: &AtomicI32,
     terse: u8,
-    inv_describe: u8,
+    inv_describe: bool,
     arm_info: &[ObjInfo],
     pot_info: &[ObjInfo],
     ring_info: &[ObjInfo],
@@ -656,17 +688,16 @@ pub unsafe fn inventory(
     filter: ItemFilter,
     dungeon: &Dungeon,
     msg_esc: &std::sync::atomic::AtomicU8,
-    n_objs: *mut i32,
     terse: u8,
-    inv_describe: u8,
+    inv_describe: bool,
     arm_info: &[ObjInfo],
     pot_info: &[ObjInfo],
     ring_info: &[ObjInfo],
     scr_info: &[ObjInfo],
     weap_info: &[ObjInfo],
     ws_info: &[ObjInfo],
-) -> u8 {
-    *n_objs = 0;
+) -> usize {
+    let mut count = 0;
     let any = filter == ItemFilter::Any;
 
     for &id in items {
@@ -677,7 +708,7 @@ pub unsafe fn inventory(
             continue;
         }
 
-        *n_objs += 1;
+        count += 1;
         msg_esc.store(1, std::sync::atomic::Ordering::Relaxed);
         let format = if packch == 0 {
             "%s".to_string()
@@ -688,7 +719,7 @@ pub unsafe fn inventory(
         msg_esc.store(0, std::sync::atomic::Ordering::Relaxed);
     }
 
-    if *n_objs == 0 {
+    if count == 0 {
         if terse != 0 {
             msg_str(if any {
                 "empty handed"
@@ -702,21 +733,21 @@ pub unsafe fn inventory(
                 "you don't have anything appropriate"
             });
         }
-        return false as u8;
+        return 0;
     }
 
-    true as u8
+    count
 }
 
 pub unsafe fn pick_up(
     ch: u8,
     dungeon: &Dungeon,
     inpack: &AtomicI32,
-    move_on: u8,
+    move_on: bool,
     pack_used: &Mutex<[u8; 26]>,
     purse: &std::sync::atomic::AtomicI32,
     terse: u8,
-    inv_describe: u8,
+    inv_describe: bool,
     arm_info: &[ObjInfo],
     pot_info: &[ObjInfo],
     ring_info: &[ObjInfo],
@@ -728,7 +759,7 @@ pub unsafe fn pick_up(
     if player_has(MonsterFlags::LEVIT, dungeon) {
         return;
     }
-    if move_on != 0 {
+    if move_on {
         if let Some(id) = obj {
             move_msg_id(id, dungeon, terse, inv_describe, arm_info, pot_info, ring_info, scr_info, weap_info, ws_info);
         }
@@ -753,8 +784,25 @@ pub unsafe fn pick_up(
     }
 }
 
-/// Pointer-free version of `get_item`: resolves the player's selection to an
-/// arena [`ThingId`] (or `None` when the player cancels / carries nothing).
+/// Selection failures remain distinct for forced identification callers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemSelection {
+    Selected(ThingId),
+    Cancelled,
+    Empty,
+    RepeatExhausted,
+}
+
+impl ItemSelection {
+    pub fn selected(self) -> Option<ThingId> {
+        match self {
+            Self::Selected(id) => Some(id),
+            Self::Cancelled | Self::Empty | Self::RepeatExhausted => None,
+        }
+    }
+}
+
+/// Resolve selection without a shared inventory-count side channel.
 pub unsafe fn get_item_id(
     purpose: &str,
     filter: ItemFilter,
@@ -769,29 +817,28 @@ pub unsafe fn get_item_id(
     last_pick: &crate::command_dispatch::CommandValue<Option<ThingId>>,
     mpos: &std::sync::atomic::AtomicI32,
     msg_esc: &std::sync::atomic::AtomicU8,
-    n_objs: *mut i32,
     terse: u8,
-    inv_describe: u8,
+    inv_describe: bool,
     arm_info: &[ObjInfo],
     pot_info: &[ObjInfo],
     ring_info: &[ObjInfo],
     scr_info: &[ObjInfo],
     weap_info: &[ObjInfo],
     ws_info: &[ObjInfo],
-) -> Option<ThingId> {
+) -> ItemSelection {
     let mut ch: i32;
 
     if dungeon.player.pack().is_empty() {
         msg_str("you aren't carrying anything");
-        return None;
+        return ItemSelection::Empty;
     }
 
     if again != 0 {
         if let Some(id) = last_pick.get() {
-            return Some(id);
+            return ItemSelection::Selected(id);
         }
         msg_str("you ran out");
-        return None;
+        return ItemSelection::RepeatExhausted;
     }
 
     loop {
@@ -809,20 +856,19 @@ pub unsafe fn get_item_id(
             reset_last(l_last_comm, l_last_dir, l_last_pick, last_comm, last_dir, last_pick);
             *after = false as u8;
             msg_str("");
-            return None;
+            return ItemSelection::Cancelled;
         }
-        *n_objs = 1;
         if ch == '*' as i32 {
             mpos.store(0, std::sync::atomic::Ordering::Relaxed);
-            if inventory(&pack_ptrs(dungeon), filter, dungeon, msg_esc, n_objs, terse, inv_describe, arm_info, pot_info, ring_info, scr_info, weap_info, ws_info) == 0 {
+            if inventory(&pack_ptrs(dungeon), filter, dungeon, msg_esc, terse, inv_describe, arm_info, pot_info, ring_info, scr_info, weap_info, ws_info) == 0 {
                 *after = false as u8;
-                return None;
+                return ItemSelection::Empty;
             }
             continue;
         }
         for id in dungeon.player.pack() {
             if crate::item::arena::with_object(&dungeon.objects, id, |o| o.o_packch) == Some(ch as u8) {
-                return Some(id);
+                return ItemSelection::Selected(id);
             }
         }
         msg_str(&format!(
@@ -876,7 +922,7 @@ pub unsafe fn move_msg_id(
     id: ThingId,
     dungeon: &Dungeon,
     terse: u8,
-    inv_describe: u8,
+    inv_describe: bool,
     arm_info: &[ObjInfo],
     pot_info: &[ObjInfo],
     ring_info: &[ObjInfo],
@@ -894,7 +940,7 @@ pub unsafe fn picky_inven(
     dungeon: &Dungeon,
     mpos: &std::sync::atomic::AtomicI32,
     terse: u8,
-    inv_describe: u8,
+    inv_describe: bool,
     arm_info: &[ObjInfo],
     pot_info: &[ObjInfo],
     ring_info: &[ObjInfo],
@@ -936,11 +982,11 @@ unsafe fn pick_up_char(
     ch: u8,
     dungeon: &Dungeon,
     inpack: &AtomicI32,
-    move_on: u8,
+    move_on: bool,
     pack_used: &Mutex<[u8; 26]>,
     purse: &std::sync::atomic::AtomicI32,
     terse: u8,
-    inv_describe: u8,
+    inv_describe: bool,
     arm_info: &[ObjInfo],
     pot_info: &[ObjInfo],
     ring_info: &[ObjInfo],

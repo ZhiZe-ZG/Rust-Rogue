@@ -44,7 +44,7 @@ const NORM: i32 = 0;
 const F_SEEN: u8 = 0x40;
 
 use crate::game::globals::{
-    after, delta, dir_ch, door_stop, e_levels, firstmove, jump,
+    after, door_stop, e_levels, firstmove, jump,
     no_command, no_move, oldpos, passgo, runch, running, see_floor, terse,
 };
 
@@ -114,16 +114,15 @@ pub unsafe fn eat() {
         &DUNGEON.command_state.last_pick,
         &crate::ui::terminal::UI.mpos,
         &crate::ui::terminal::UI.msg_esc,
-        &raw mut globals::n_objs,
         globals::terse,
-        globals::inv_describe,
+        true,
         &arm_info,
         &pot_info,
         &ring_info,
         &scr_info,
         &weap_info,
         &ws_info,
-    ) else {
+    ).selected() else {
         return;
     };
     if !matches!(DUNGEON.objects.with_object(obj, |o| o.o_type), Some(ItemType::Food)) {
@@ -292,74 +291,83 @@ pub fn is_current_id(id: crate::item::arena::ThingId) -> bool {
     false
 }
 
-pub unsafe fn get_dir() -> u8 {
-    let mut gotit: bool;
-
-    if let Some(direction) = DUNGEON.command_state.repeated_direction() {
-        dir_ch = direction;
-        delta = dir_ch.delta();
+pub unsafe fn get_dir(command_state: &crate::command_dispatch::CommandState) -> Option<crate::direction::DirectionChoice> {
+    let direction = if let Some(direction) = command_state.repeated_direction() {
+        direction
     } else {
         if terse == 0 {
             msg_str("which direction? ");
         }
-        loop {
-            gotit = true;
+        let direction = loop {
             match Command::from_key_event(read_key_event()) {
                 Command::Move(direction)
                 | Command::Run(direction)
                 | Command::RunPrefix(direction) => {
-                    dir_ch = direction;
-                    let movement = direction.delta();
-                    delta.y = movement.y;
-                    delta.x = movement.x;
+                    break direction;
                 }
                 Command::Escape => {
-                    DUNGEON.command_state.last_dir.set(crate::direction::Direction::None);
+                    command_state.last_dir.set(crate::direction::Direction::None);
                     reset_last(
-                        DUNGEON.command_state.l_last_comm.get(),
-                        DUNGEON.command_state.l_last_dir.get(),
-                        DUNGEON.command_state.l_last_pick.get(),
-                        &DUNGEON.command_state.last_comm,
-                        &DUNGEON.command_state.last_dir,
-                        &DUNGEON.command_state.last_pick,
+                        command_state.l_last_comm.get(),
+                        command_state.l_last_dir.get(),
+                        command_state.l_last_pick.get(),
+                        &command_state.last_comm,
+                        &command_state.last_dir,
+                        &command_state.last_pick,
                     );
-                    return false as u8;
+                    return None;
                 }
                 _ => {
                     crate::ui::terminal::UI.set_mpos(0);
                     msg_str("which direction? ");
-                    gotit = false;
                 }
             }
-            if gotit {
-                break;
-            }
-        }
-        DUNGEON.command_state.last_dir.set(dir_ch);
-    }
+        };
+        command_state.last_dir.set(direction);
+        direction
+    };
 
-    if player_has(MonsterFlags::HUH)
-        && {
-            let mut random = RNG.lock().unwrap();
-            random.rnd(5)
-        } == 0
-    {
-        loop {
-            delta.y = {
-                let mut random = RNG.lock().unwrap();
-                random.rnd(3)
-            } - 1;
-            delta.x = {
-                let mut random = RNG.lock().unwrap();
-                random.rnd(3)
-            } - 1;
-            if !(delta.y == 0 && delta.x == 0) {
-                break;
-            }
-        }
+    // Acquire RNG only after all prompts have finished.
+    let mut choice = crate::direction::DirectionChoice::new(direction);
+    if player_has(MonsterFlags::HUH) {
+        let mut random = RNG.lock().unwrap();
+        confuse_direction(&mut choice, &mut random);
     }
     crate::ui::terminal::UI.set_mpos(0);
-    true as u8
+    Some(choice)
+}
+
+fn confuse_direction(choice: &mut crate::direction::DirectionChoice, random: &mut Random) {
+    if random.rnd(5) == 0 {
+        loop {
+            choice.delta.y = random.rnd(3) - 1;
+            choice.delta.x = random.rnd(3) - 1;
+            if choice.delta != IVec2::ZERO {
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod direction_choice_tests {
+    use super::*;
+
+    #[test]
+    fn confusion_changes_only_the_effective_vector() {
+        let mut random = RNG.lock().unwrap();
+        random.set_seed(42);
+        let mut changed = false;
+        for _ in 0..100 {
+            let mut choice = crate::direction::DirectionChoice::new(crate::direction::Direction::East);
+            confuse_direction(&mut choice, &mut random);
+            assert_eq!(choice.direction, crate::direction::Direction::East);
+            assert_ne!(choice.delta, IVec2::ZERO);
+            assert!(choice.delta.x.abs() <= 1 && choice.delta.y.abs() <= 1);
+            changed |= choice.delta != choice.direction.delta();
+        }
+        assert!(changed, "fixed seed exercises confusion-adjusted direction");
+    }
 }
 
 pub unsafe fn sign(nm: i32) -> i32 {

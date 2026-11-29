@@ -80,7 +80,7 @@ fn master_enabled() -> bool {
 }
 
 use crate::game::globals::{
-    a_class, after, inv_describe, n_objs, no_move, running, terse, vf_hit,
+    a_class, after, no_move, running, terse, vf_hit,
 };
 
 pub unsafe fn whatis(insist: u8, filter: ItemFilter) {
@@ -98,13 +98,14 @@ pub unsafe fn whatis(insist: u8, filter: ItemFilter) {
         let scr_names = (&*(&raw const scr_info)).clone();
         let weap_names = (&*(&raw const weap_info)).clone();
         let ws_names = (&*(&raw const ws_info)).clone();
-        obj = get_item_id("identify", filter, &DUNGEON, &raw mut after,
+        let selection = get_item_id("identify", filter, &DUNGEON, &raw mut after,
             DUNGEON.command_state.again.load(Ordering::Relaxed), DUNGEON.command_state.l_last_comm.get(), DUNGEON.command_state.l_last_dir.get(), DUNGEON.command_state.l_last_pick.get(), &DUNGEON.command_state.last_comm,
             &DUNGEON.command_state.last_dir, &DUNGEON.command_state.last_pick, &crate::ui::terminal::UI.mpos,
-            &crate::ui::terminal::UI.msg_esc, &raw mut n_objs, terse, inv_describe,
+            &crate::ui::terminal::UI.msg_esc, terse, true,
             &arm_names, &pot_names, &ring_names, &scr_names, &weap_names, &ws_names);
+        obj = selection.selected();
         if insist != 0 {
-            if n_objs == 0 {
+            if selection == crate::item::pack::ItemSelection::Empty {
                 return;
             } else if obj.is_none() {
                 msg_str("you must identify something");
@@ -147,7 +148,7 @@ pub unsafe fn whatis(insist: u8, filter: ItemFilter) {
     let scr_names = (&*(&raw const scr_info)).clone();
     let weap_names = (&*(&raw const weap_info)).clone();
     let ws_names = (&*(&raw const ws_info)).clone();
-    msg_str(&inv_name_id(obj, false, &DUNGEON, inv_describe, &arm_names,
+    msg_str(&inv_name_id(obj, false, &DUNGEON, true, &arm_names,
         &pot_names, &ring_names, &scr_names, &weap_names, &ws_names));
 }
 
@@ -296,7 +297,7 @@ pub unsafe fn create_obj() {
     let weap_names = (&*(&raw const weap_info)).clone();
     let ws_names = (&*(&raw const ws_info)).clone();
     add_pack_id(Some(obj), false, &DUNGEON, &DUNGEON.player.inpack, &DUNGEON.player.pack_used,
-        terse, inv_describe, &arm_names, &pot_names, &ring_names, &scr_names,
+        terse, true, &arm_names, &pot_names, &ring_names, &scr_names,
         &weap_names, &ws_names);
 }
 

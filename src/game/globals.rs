@@ -71,20 +71,14 @@ pub static mut got_ltc: u8 = 0;
 pub static mut has_hit: u8 = 0;
 /// Whether the game is currently running a shell command.
 pub static mut in_shell: u8 = 0;
-/// Enables descriptive inventory output.
-pub static mut inv_describe: u8 = 1;
 /// Requests a jump during movement.
 pub static mut jump: u8 = 0;
 /// Enables the kamikaze combat behavior.
 pub static mut kamikaze: u8 = 0;
-/// Requests movement onto the next tile.
-pub static mut move_on: u8 = 0;
 /// Allows passage through a staircase.
 pub static mut passgo: u8 = 0;
 /// Whether the game loop is active.
 pub static mut playing: u8 = 1;
-/// Whether the player has requested to quit.
-pub static mut q_comm: u8 = 0;
 /// Whether the player is currently running.
 pub static mut running: u8 = 0;
 /// Whether floor contents should be visible.
@@ -100,12 +94,8 @@ pub static mut tombstone: u8 = 1;
 #[allow(non_upper_case_globals)]
 pub const master_mode_enabled: u8 = 1;
 
-/// Direction encoded by the last direction character.
-pub static mut dir_ch: Direction = Direction::None;
 /// Direction used by running movement.
 pub static mut runch: Direction = Direction::None;
-/// Whether the player is taking an item.
-pub static mut take: u8 = 0;
 /// Previous suspend signal state.
 pub static mut orig_dsusp: i32 = 0;
 /// Maximum number of scores retained in the score table.
@@ -114,8 +104,6 @@ pub static mut orig_dsusp: i32 = 0;
 pub const NUMSCORES: u32 = 10;
 /// The number label for the scoreboard (`NUMNAME` from config.h).
 pub const NUMNAME: &str = "Ten";
-/// Number of objects initialized in the object tables.
-pub static mut n_objs: i32 = 0;
 /// Current inventory display mode.
 pub static mut inv_type: i32 = 0;
 /// Maximum hit value reached by the player.
@@ -141,8 +129,6 @@ pub const e_levels: [i32; 21] = [
     10, 20, 40, 80, 160, 320, 640, 1300, 2600, 5200, 13000, 26000, 50000, 100000, 200000, 400000,
     800000, 2000000, 4000000, 8000000, 0,
 ];
-/// Last movement delta.
-pub static mut delta: IVec2 = IVec2 { x: 0, y: 0 };
 /// Previous player position.
 pub static mut oldpos: IVec2 = IVec2 { x: 0, y: 0 };
 

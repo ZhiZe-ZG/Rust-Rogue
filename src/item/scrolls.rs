@@ -147,9 +147,8 @@ pub(crate) unsafe fn read_scroll(
     last_pick: &crate::command_dispatch::CommandValue<Option<ThingId>>,
     mpos: &std::sync::atomic::AtomicI32,
     msg_esc: &std::sync::atomic::AtomicU8,
-    n_objs: *mut i32,
     pack_used: &std::sync::Mutex<[u8; 26]>,
-    inv_describe: u8,
+    inv_describe: bool,
     arm_info: &[ObjInfo],
     pot_info: &[ObjInfo],
     ring_info: &[ObjInfo],
@@ -158,7 +157,7 @@ pub(crate) unsafe fn read_scroll(
 ) {
     // Do not hold a shared borrow of the mutable scroll table across input.
     let scr_names = (&*scr_info).to_vec();
-    let Some(obj) = get_item_id("read", ItemFilter::Category(ItemType::SCROLL), dungeon, after, again, l_last_comm, l_last_dir, l_last_pick, last_comm, last_dir, last_pick, mpos, msg_esc, n_objs, terse, inv_describe, arm_info, pot_info, ring_info, &scr_names, weap_info, ws_info) else {
+    let Some(obj) = get_item_id("read", ItemFilter::Category(ItemType::SCROLL), dungeon, after, again, l_last_comm, l_last_dir, l_last_pick, last_comm, last_dir, last_pick, mpos, msg_esc, terse, inv_describe, arm_info, pot_info, ring_info, &scr_names, weap_info, ws_info).selected() else {
         return;
     };
 

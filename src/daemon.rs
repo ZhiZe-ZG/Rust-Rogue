@@ -82,7 +82,6 @@ impl Daemon {
             Daemon::Runners => crate::entity::chase::runners(
                 random,
                 &crate::dungeon::DUNGEON,
-                &raw mut globals::delta,
                 &raw mut globals::running,
                 &crate::dungeon::DUNGEON.command_state.count,
                 &crate::dungeon::DUNGEON.player.quiet,
@@ -99,7 +98,7 @@ impl Daemon {
                 &crate::dungeon::DUNGEON.player.inpack,
                 &crate::dungeon::DUNGEON.command_state.last_pick,
                 &crate::dungeon::DUNGEON.player.pack_used,
-                &raw const globals::inv_describe,
+                true,
                 &raw const globals::arm_info,
                 &raw const globals::pot_info,
                 &raw const globals::ring_info,

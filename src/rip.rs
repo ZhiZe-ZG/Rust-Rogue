@@ -374,7 +374,7 @@ pub unsafe fn total_winner() {
             id,
             false,
             &DUNGEON,
-            crate::game::globals::inv_describe,
+            true,
             &arm_info,
             &pot_info,
             &ring_info,

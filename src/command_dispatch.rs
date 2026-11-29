@@ -74,6 +74,7 @@ impl<T: Copy> CommandValue<T> {
 pub struct CommandState {
     pub again: AtomicU8,
     pub count: AtomicI32,
+    pub move_on: CommandValue<bool>,
     pub last_comm: CommandValue<Command>,
     pub last_dir: CommandValue<Direction>,
     pub last_pick: CommandValue<Option<ThingId>>,
@@ -90,6 +91,7 @@ impl CommandState {
         Self {
             again: AtomicU8::new(0),
             count: AtomicI32::new(0),
+            move_on: CommandValue::new(false),
             last_comm: CommandValue::new(Command::UnknownKey),
             last_dir: CommandValue::new(Direction::None),
             last_pick: CommandValue::new(None),
@@ -122,6 +124,19 @@ impl CommandState {
         self.count.store(0, Ordering::Relaxed);
         self.again.store(0, Ordering::Relaxed);
     }
+
+    /// Only fresh input clears move-on mode; automatic turns retain it.
+    fn next_command(&self, automatic: bool, direction: Direction, read: impl FnOnce() -> Command) -> Command {
+        if automatic {
+            Command::Move(direction)
+        } else if self.count.load(Ordering::Relaxed) != 0 {
+            self.repeat_command.get()
+        } else {
+            let command = read();
+            self.move_on.set(false);
+            command
+        }
+    }
 }
 
 impl Default for CommandState {
@@ -133,11 +148,11 @@ impl Default for CommandState {
 // ─── Extern C globals ─────────────────────────────────────────────────────────
 
 use crate::game::globals::{
-    e_levels, n_objs,
+    e_levels,
     fight_flush, monsters, no_move, oldpos, passgo, vf_hit,
-    after, delta, dir_ch, door_stop, firstmove, has_hit,
-    inv_describe, jump, kamikaze, lastscore, max_hit, move_on, no_command, q_comm,
-    runch, running, take, terse, to_death,
+    after, door_stop, firstmove, has_hit,
+    jump, kamikaze, lastscore, max_hit, no_command,
+    runch, running, terse, to_death,
 };
 
 // ─── Extern C functions called from this module ───────────────────────────────
@@ -166,11 +181,11 @@ fn cstr_at(s: &str) -> String {
 /// Process the user commands.
 ///
 /// Uses globals: player, has_hit, running, door_stop, lastscore,
-/// purse, hero, jump, take, after, no_command,
-/// move_on, runch, to_death, lvl_obj,
+/// purse, hero, jump, after, no_command,
+/// runch, to_death, lvl_obj,
 /// terse, mlist (via moat), max_hit, mp/t_flags (via to_death),
-/// dir_ch, delta, q_comm, release, amulet, level, seenstairs,
-/// tr_name, inpack, food_left, equipment, inv_describe.
+/// release, amulet, level, seenstairs,
+/// tr_name, inpack, food_left, equipment.
 /// Message state is owned by `crate::ui::terminal::UI`.
 /// Repeat counts and command history are owned by the supplied `CommandState`.
 /// Wizard mode is queried and updated through `crate::wizard` accessors.
@@ -209,7 +224,7 @@ pub(crate) unsafe fn do_command(command_state: &CommandState) {
         if !((running != 0 || command_state.count.load(Ordering::Relaxed) != 0) && jump != 0) {
             output::refresh(); // Draw screen
         }
-        take = 0;
+        let mut pickup = None;
         after = true as u8;
 
         /*
@@ -266,8 +281,8 @@ pub(crate) unsafe fn do_command(command_state: &CommandState) {
                                 let code =
                                     crate::item::arena::with_object(&DUNGEON.objects, obj, |o| o.o_type.code())
                                         .unwrap_or(0);
-                                pick_up(code as u8, &DUNGEON, &DUNGEON.player.inpack, move_on,
-                                    &DUNGEON.player.pack_used, &DUNGEON.player.purse, terse, inv_describe,
+                                pick_up(code as u8, &DUNGEON, &DUNGEON.player.inpack, command_state.move_on.get(),
+                                    &DUNGEON.player.pack_used, &DUNGEON.player.purse, terse, true,
                                     &arm_names, &pot_names, &ring_names, &scr_names,
                                     &weap_names, &ws_names);
                             }
@@ -285,12 +300,12 @@ pub(crate) unsafe fn do_command(command_state: &CommandState) {
                     Command::Shell => shell(),
                     Command::Move(direction) => {
                         let movement_delta = direction.delta();
-                        do_move(
+                        pickup = do_move(
                             movement_delta.y, movement_delta.x, &DUNGEON,
                             &mut RNG.lock().unwrap(), &raw mut firstmove, &raw mut no_move,
                             &raw mut after, &raw mut running, &raw mut to_death,
                             &raw const passgo, &raw mut runch, &raw const oldpos,
-                            &raw mut take, &command_state.count, &raw mut no_command,
+                            &command_state.count, &raw mut no_command,
                             &DUNGEON.group, &raw mut has_hit, &raw const weap_info,
                             &terse, &DUNGEON.player.max_stats, &DUNGEON.player.quiet,
                             &raw mut kamikaze, &raw mut vf_hit, &raw const fight_flush,
@@ -318,12 +333,9 @@ pub(crate) unsafe fn do_command(command_state: &CommandState) {
                         if command == Command::FireKamikaze {
                             kamikaze = true as u8;
                         }
-                        if get_dir() == 0 {
-                            after = false as u8;
-                        } else {
+                        if let Some(choice) = get_dir(command_state) {
                             let hero = hero_pos();
-                            delta.y += hero.y;
-                            delta.x += hero.x;
+                            let delta = hero + choice.delta;
                             let mp = crate::game::monster_id_at(delta.y, delta.x);
                             let no_monster = match mp {
                                 None => true,
@@ -347,31 +359,33 @@ pub(crate) unsafe fn do_command(command_state: &CommandState) {
                                         }
                                     });
                                 }
-                                runch = dir_ch;
-                                command = Command::Move(dir_ch);
+                                runch = choice.direction;
+                                command = Command::Move(choice.direction);
                                 continue 'dispatch;
                             }
+                        } else {
+                            after = false as u8;
                         }
                     }
                     Command::Throw => {
-                        if get_dir() == 0 {
-                            after = false as u8;
-                        } else {
+                        if let Some(choice) = get_dir(command_state) {
                             missile(
-                                delta.y,
-                                delta.x,
+                                choice.delta.y,
+                                choice.delta.x,
                                 &raw mut has_hit,
                                 &mut RNG.lock().unwrap(),
                                 &DUNGEON, terse, &weap_names, &raw mut after, command_state.again.load(Ordering::Relaxed),
                                 &DUNGEON.player.inpack, command_state.l_last_comm.get(), command_state.l_last_dir.get(), command_state.l_last_pick.get(),
                                 &command_state.last_comm, &command_state.last_dir, &command_state.last_pick,
-                                &crate::ui::terminal::UI.mpos, &crate::ui::terminal::UI.msg_esc, &raw mut n_objs,
-                                &DUNGEON.player.pack_used, inv_describe, &arm_names, &pot_names,
+                                &crate::ui::terminal::UI.mpos, &crate::ui::terminal::UI.msg_esc,
+                                &DUNGEON.player.pack_used, true, &arm_names, &pot_names,
                                 &ring_names, &scr_names, &ws_names,
                                 &command_state.count, &DUNGEON.player.quiet, &raw mut to_death,
                                 &raw mut kamikaze, &raw mut vf_hit, &raw const fight_flush,
                                 &raw mut monsters, &e_levels, &DUNGEON.player.max_stats,
                             );
+                        } else {
+                            after = false as u8;
                         }
                     }
                     Command::Again => {
@@ -392,26 +406,24 @@ pub(crate) unsafe fn do_command(command_state: &CommandState) {
                             DUNGEON.player.max_stats().strength, &levels, &fruit, command_state.again.load(Ordering::Relaxed), &DUNGEON.player.inpack,
                             command_state.l_last_comm.get(), command_state.l_last_dir.get(), command_state.l_last_pick.get(), &command_state.last_comm,
                             &command_state.last_dir, &command_state.last_pick, &crate::ui::terminal::UI.mpos,
-                            &crate::ui::terminal::UI.msg_esc, &raw mut n_objs, &DUNGEON.player.pack_used,
-                            inv_describe, &arm_names, &ring_names, &scr_names,
+                            &crate::ui::terminal::UI.msg_esc, &DUNGEON.player.pack_used,
+                            true, &arm_names, &ring_names, &scr_names,
                             &weap_names, &ws_names, &DUNGEON.player.max_stats);
                     }
                     Command::Quit => {
                         after = false as u8;
-                        q_comm = true as u8;
-                        quit();
-                        q_comm = false as u8;
+                        quit(true);
                     }
                     Command::Inventory => {
                         after = false as u8;
                         inventory(&crate::item::pack::pack_ptrs(&DUNGEON), ItemFilter::Any,
-                            &DUNGEON, &crate::ui::terminal::UI.msg_esc, &raw mut n_objs, terse,
-                            inv_describe, &arm_names, &pot_names, &ring_names,
+                            &DUNGEON, &crate::ui::terminal::UI.msg_esc, terse,
+                            true, &arm_names, &pot_names, &ring_names,
                             &scr_names, &weap_names, &ws_names);
                     }
                     Command::InventorySelect => {
                         after = false as u8;
-                        picky_inven(&DUNGEON, &crate::ui::terminal::UI.mpos, terse, inv_describe,
+                        picky_inven(&DUNGEON, &crate::ui::terminal::UI.mpos, terse, true,
                             &arm_names, &pot_names, &ring_names, &scr_names,
                             &weap_names, &ws_names);
                     }
@@ -419,7 +431,7 @@ pub(crate) unsafe fn do_command(command_state: &CommandState) {
                         &raw mut after, command_state.again.load(Ordering::Relaxed), &DUNGEON.player.inpack, command_state.l_last_comm.get(), command_state.l_last_dir.get(),
                         command_state.l_last_pick.get(), &command_state.last_comm, &command_state.last_dir,
                         &command_state.last_pick, &crate::ui::terminal::UI.mpos, &crate::ui::terminal::UI.msg_esc,
-                        &raw mut n_objs, &DUNGEON.player.pack_used, terse, inv_describe,
+                        &DUNGEON.player.pack_used, terse, true,
                         &arm_names, &pot_names, &ring_names, &scr_names, &weap_names, &ws_names,
                         &DUNGEON.player.max_stats),
                     Command::ReadScroll => read_scroll(&mut RNG.lock().unwrap(), &DUNGEON,
@@ -427,32 +439,32 @@ pub(crate) unsafe fn do_command(command_state: &CommandState) {
                         &weap_names, &raw mut no_command, terse, &raw mut after,
                         command_state.again.load(Ordering::Relaxed), &DUNGEON.player.inpack, command_state.l_last_comm.get(), command_state.l_last_dir.get(), command_state.l_last_pick.get(),
                         &command_state.last_comm, &command_state.last_dir, &command_state.last_pick,
-                        &crate::ui::terminal::UI.mpos, &crate::ui::terminal::UI.msg_esc, &raw mut n_objs,
-                        &DUNGEON.player.pack_used, inv_describe, &arm_names, &pot_names,
+                        &crate::ui::terminal::UI.mpos, &crate::ui::terminal::UI.msg_esc,
+                        &DUNGEON.player.pack_used, true, &arm_names, &pot_names,
                         &ring_names, &ws_names, &raw const monsters),
                     Command::Eat => eat(),
                     Command::Wield => wield(&mut RNG.lock().unwrap(), &DUNGEON, terse,
                         &raw mut after, command_state.again.load(Ordering::Relaxed), command_state.l_last_comm.get(), command_state.l_last_dir.get(), command_state.l_last_pick.get(),
                         &command_state.last_comm, &command_state.last_dir, &command_state.last_pick,
-                        &crate::ui::terminal::UI.mpos, &crate::ui::terminal::UI.msg_esc, &raw mut n_objs, inv_describe,
+                        &crate::ui::terminal::UI.mpos, &crate::ui::terminal::UI.msg_esc, true,
                         &arm_names, &pot_names, &ring_names, &scr_names, &weap_names, &ws_names,
                         &DUNGEON.player.max_stats),
                     Command::Wear => wear(&mut RNG.lock().unwrap(), &DUNGEON, terse,
                         &raw mut after, command_state.again.load(Ordering::Relaxed), command_state.l_last_comm.get(), command_state.l_last_dir.get(), command_state.l_last_pick.get(),
                         &command_state.last_comm, &command_state.last_dir, &command_state.last_pick,
-                        &crate::ui::terminal::UI.mpos, &crate::ui::terminal::UI.msg_esc, &raw mut n_objs, inv_describe,
+                        &crate::ui::terminal::UI.mpos, &crate::ui::terminal::UI.msg_esc, true,
                         &arm_names, &pot_names, &ring_names, &scr_names, &weap_names, &ws_names),
                     Command::TakeOff => take_off(&mut RNG.lock().unwrap(), &DUNGEON,
-                        terse, &raw mut after, inv_describe, &arm_names, &pot_names,
+                        terse, &raw mut after, true, &arm_names, &pot_names,
                         &ring_names, &scr_names, &weap_names, &ws_names, &DUNGEON.player.max_stats),
                     Command::RingOn => ring_on(&mut RNG.lock().unwrap(), &DUNGEON,
                         terse, &crate::ui::terminal::UI.mpos, &raw mut after, command_state.again.load(Ordering::Relaxed), command_state.l_last_comm.get(),
                         command_state.l_last_dir.get(), command_state.l_last_pick.get(), &command_state.last_comm, &command_state.last_dir,
-                        &command_state.last_pick, &crate::ui::terminal::UI.msg_esc, &raw mut n_objs, inv_describe,
+                        &command_state.last_pick, &crate::ui::terminal::UI.msg_esc, true,
                         &arm_names, &pot_names, &ring_names, &scr_names, &weap_names, &ws_names,
                         &DUNGEON.player.max_stats),
                     Command::RingOff => ring_off(&mut RNG.lock().unwrap(), &DUNGEON,
-                        terse, &crate::ui::terminal::UI.mpos, inv_describe, &arm_names, &pot_names,
+                        terse, &crate::ui::terminal::UI.mpos, true, &arm_names, &pot_names,
                         &ring_names, &scr_names, &weap_names, &ws_names, &DUNGEON.player.max_stats),
                     Command::Options => {
                         option();
@@ -480,13 +492,13 @@ pub(crate) unsafe fn do_command(command_state: &CommandState) {
                     }
                     Command::Search => search(&mut RNG.lock().unwrap()),
                     Command::Zap => {
-                        if get_dir() != 0 {
+                        if let Some(choice) = get_dir(command_state) {
                             do_zap(&mut RNG.lock().unwrap(), &DUNGEON,
-                                &raw mut ws_info as *mut [_], &raw mut after, delta, terse,
+                                &raw mut ws_info as *mut [_], &raw mut after, choice.delta, terse,
                                 command_state.again.load(Ordering::Relaxed), command_state.l_last_comm.get(), command_state.l_last_dir.get(), command_state.l_last_pick.get(),
                                 &command_state.last_comm, &command_state.last_dir, &command_state.last_pick,
-                                &crate::ui::terminal::UI.mpos, &crate::ui::terminal::UI.msg_esc, &raw mut n_objs,
-                                inv_describe, &arm_names, &pot_names, &ring_names,
+                                &crate::ui::terminal::UI.mpos, &crate::ui::terminal::UI.msg_esc,
+                                true, &arm_names, &pot_names, &ring_names,
                                 &scr_names, &weap_names, &command_state.count, &DUNGEON.player.quiet,
                                 &raw mut has_hit, &raw mut to_death, &raw mut kamikaze,
                                 &raw mut vf_hit, &raw const fight_flush, &raw mut monsters,
@@ -523,10 +535,9 @@ pub(crate) unsafe fn do_command(command_state: &CommandState) {
                     }
                     Command::FindTrap => {
                         after = false as u8;
-                        if get_dir() != 0 {
+                        if let Some(choice) = get_dir(command_state) {
                             let hero = hero_pos();
-                            delta.y += hero.y;
-                            delta.x += hero.x;
+                            let delta = hero + choice.delta;
                             if terse == 0 {
                                 addmsg_str("You have found ");
                             }
@@ -575,13 +586,13 @@ pub(crate) unsafe fn do_command(command_state: &CommandState) {
                         after = false as u8;
                     }
                     Command::MoveOn => {
-                        move_on = true as u8;
-                        if get_dir() == 0 {
-                            after = false as u8;
-                        } else {
-                            command = Command::Move(dir_ch);
-                            command_state.repeat_command.set(Command::Move(dir_ch));
+                        command_state.move_on.set(true);
+                        if let Some(choice) = get_dir(command_state) {
+                            command = Command::Move(choice.direction);
+                            command_state.repeat_command.set(Command::Move(choice.direction));
                             continue 'dispatch;
+                        } else {
+                            after = false as u8;
                         }
                     }
                     Command::CurrentWeapon => {
@@ -623,8 +634,8 @@ pub(crate) unsafe fn do_command(command_state: &CommandState) {
                                 }
                                 Command::WizardInventory => {
                                     let _ = inventory(&DUNGEON.player.pack(), ItemFilter::Any,
-                                        &DUNGEON, &crate::ui::terminal::UI.msg_esc, &raw mut n_objs, terse,
-                                        inv_describe, &arm_names, &pot_names, &ring_names,
+                                        &DUNGEON, &crate::ui::terminal::UI.msg_esc, terse,
+                                        true, &arm_names, &pot_names, &ring_names,
                                         &scr_names, &weap_names, &ws_names);
                                 }
                                 Command::WizardIdentify => whatis(false as u8, ItemFilter::Any),
@@ -660,10 +671,10 @@ pub(crate) unsafe fn do_command(command_state: &CommandState) {
                                         &DUNGEON, &raw mut after, command_state.again.load(Ordering::Relaxed), command_state.l_last_comm.get(),
                                         command_state.l_last_dir.get(), command_state.l_last_pick.get(), &command_state.last_comm,
                                         &command_state.last_dir, &command_state.last_pick, &crate::ui::terminal::UI.mpos,
-                                        &crate::ui::terminal::UI.msg_esc, &raw mut n_objs, terse, inv_describe,
+                                        &crate::ui::terminal::UI.msg_esc, terse, true,
                                         &arm_names, &pot_names, &ring_names, &scr_names,
                                         &weap_names, &ws_names,
-                                    );
+                                    ).selected();
                                     if let Some(id) = item {
                                         DUNGEON.objects.with_object_mut(id, |o| o.o_arm = 10000);
                                     }
@@ -684,7 +695,7 @@ pub(crate) unsafe fn do_command(command_state: &CommandState) {
                                         o.o_dplus = 1;
                                     });
                                     add_pack_id(Some(sword), true, &DUNGEON, &DUNGEON.player.inpack,
-                                        &DUNGEON.player.pack_used, terse, inv_describe, &arm_names,
+                                        &DUNGEON.player.pack_used, terse, true, &arm_names,
                                         &pot_names, &ring_names, &scr_names, &weap_names, &ws_names);
                                     DUNGEON.player.set_weapon_id(Some(sword));
                                     /*
@@ -701,7 +712,7 @@ pub(crate) unsafe fn do_command(command_state: &CommandState) {
                                     });
                                     DUNGEON.player.set_armor_id(Some(armor));
                                     add_pack_id(Some(armor), true, &DUNGEON, &DUNGEON.player.inpack,
-                                        &DUNGEON.player.pack_used, terse, inv_describe, &arm_names,
+                                        &DUNGEON.player.pack_used, terse, true, &arm_names,
                                         &pot_names, &ring_names, &scr_names, &weap_names, &ws_names);
                                 }
                                 Command::WizardList => pr_list(),
@@ -723,15 +734,15 @@ pub(crate) unsafe fn do_command(command_state: &CommandState) {
         /*
          * If he ran into something to take, let him pick it up.
          */
-        if take != 0 {
+        if let Some(code) = pickup {
             let arm_names = (&*(&raw const arm_info)).clone();
             let pot_names = (&*(&raw const pot_info)).clone();
             let ring_names = (&*(&raw const ring_info)).clone();
             let scr_names = (&*(&raw const scr_info)).clone();
             let weap_names = (&*(&raw const weap_info)).clone();
             let ws_names = (&*(&raw const ws_info)).clone();
-            pick_up(take, &DUNGEON, &DUNGEON.player.inpack, move_on, &DUNGEON.player.pack_used,
-                &DUNGEON.player.purse, terse, inv_describe, &arm_names, &pot_names,
+            pick_up(code, &DUNGEON, &DUNGEON.player.inpack, command_state.move_on.get(), &DUNGEON.player.pack_used,
+                &DUNGEON.player.purse, terse, true, &arm_names, &pot_names,
                 &ring_names, &scr_names, &weap_names, &ws_names);
         }
         if running == 0 {
@@ -758,18 +769,14 @@ unsafe fn read_command(command_state: &CommandState) -> (Command, bool) {
         return (Command::Rest, false);
     }
 
-    let mut command = if running != 0 || to_death != 0 {
-        Command::Move(runch)
-    } else if command_state.count.load(Ordering::Relaxed) != 0 {
-        command_state.repeat_command.get()
-    } else {
-        let command = Command::from_key_event(crate::ui::input::read_key_event());
-        move_on = false as u8;
-        if crate::ui::terminal::UI.get_mpos() != 0 {
-            msg_str("");
-        }
-        command
-    };
+    let fresh_input = running == 0 && to_death == 0
+        && command_state.count.load(Ordering::Relaxed) == 0;
+    let mut command = command_state.next_command(running != 0 || to_death != 0, runch, || {
+        Command::from_key_event(crate::ui::input::read_key_event())
+    });
+    if fresh_input && crate::ui::terminal::UI.get_mpos() != 0 {
+        msg_str("");
+    }
 
     command_state.new_count.set(false);
     if let Command::Digit(first_digit) = command {
@@ -837,6 +844,7 @@ mod command_loop_tests {
         for state in [INITIAL, CommandState::default()] {
             assert_eq!(state.again.load(Ordering::Relaxed), 0);
             assert_eq!(state.count.load(Ordering::Relaxed), 0);
+            assert!(!state.move_on.get());
             assert_eq!(state.last_comm.get(), Command::UnknownKey);
             assert_eq!(state.last_dir.get(), Direction::None);
             assert_eq!(state.last_pick.get(), None);
@@ -847,6 +855,25 @@ mod command_loop_tests {
             assert_eq!(state.run_command.get(), Command::UnknownKey);
             assert!(!state.new_count.get());
         }
+    }
+
+    #[test]
+    fn move_on_survives_automatic_and_repeat_input_but_not_fresh_input() {
+        let state = CommandState::new();
+        let other = CommandState::new();
+        state.move_on.set(true);
+        state.repeat_command.set(Command::Move(Direction::East));
+        state.count.store(3, Ordering::Relaxed);
+        assert_eq!(state.next_command(false, Direction::None, || panic!("repeat must not read")),
+            Command::Move(Direction::East));
+        assert!(state.move_on.get());
+        assert_eq!(state.next_command(true, Direction::North, || panic!("run must not read")),
+            Command::Move(Direction::North));
+        assert!(state.move_on.get());
+        assert!(!other.move_on.get());
+        state.count.store(0, Ordering::Relaxed);
+        assert_eq!(state.next_command(false, Direction::None, || Command::Rest), Command::Rest);
+        assert!(!state.move_on.get());
     }
 
     #[test]
@@ -1128,8 +1155,8 @@ pub unsafe fn call() {
     let Some(obj) = get_item_id("call", ItemFilter::Callable, &DUNGEON,
         &raw mut after, DUNGEON.command_state.again.load(Ordering::Relaxed), DUNGEON.command_state.l_last_comm.get(), DUNGEON.command_state.l_last_dir.get(), DUNGEON.command_state.l_last_pick.get(),
         &DUNGEON.command_state.last_comm, &DUNGEON.command_state.last_dir, &DUNGEON.command_state.last_pick,
-        &crate::ui::terminal::UI.mpos, &crate::ui::terminal::UI.msg_esc, &raw mut n_objs, terse, inv_describe,
-        &arm_names, &pot_names, &ring_names, &scr_names, &weap_names, &ws_names) else {
+        &crate::ui::terminal::UI.mpos, &crate::ui::terminal::UI.msg_esc, terse, true,
+        &arm_names, &pot_names, &ring_names, &scr_names, &weap_names, &ws_names).selected() else {
         return;
     };
 
@@ -1219,14 +1246,13 @@ pub unsafe fn call() {
 /// current:
 /// Print the currently equipped weapon/armor/ring, identified by arena handle.
 ///
-/// Uses globals: after, terse, inv_describe.
+/// Uses globals: after, terse. Equipment suffixes are suppressed by value.
 pub unsafe fn current(cur: Option<crate::item::arena::ThingId>, how: &str, where_: &str) {
     after = false as u8;
     if let Some(id) = cur {
         if terse == 0 {
             addmsg_str(&format!("you are {} (", how));
         }
-        inv_describe = false as u8;
         let arm_names = (&*(&raw const arm_info)).clone();
         let pot_names = (&*(&raw const pot_info)).clone();
         let ring_names = (&*(&raw const ring_info)).clone();
@@ -1235,9 +1261,8 @@ pub unsafe fn current(cur: Option<crate::item::arena::ThingId>, how: &str, where
         let ws_names = (&*(&raw const ws_info)).clone();
         let packch = DUNGEON.objects.with_object(id, |o| o.o_packch).unwrap_or(0);
         addmsg_str(&format!("{}) {}", packch as char, inv_name_id(id, true,
-            &DUNGEON, inv_describe, &arm_names, &pot_names, &ring_names,
+            &DUNGEON, false, &arm_names, &pot_names, &ring_names,
             &scr_names, &weap_names, &ws_names)));
-        inv_describe = true as u8;
         if !where_.is_empty() {
             addmsg_str(&format!(" {}", where_));
         }
@@ -1272,7 +1297,7 @@ pub unsafe fn pr_list() {
         msg_str(&format!(
             "{}) {}",
             crate::draw::item_glyph(otype),
-            inv_name_id(obj, false, &DUNGEON, inv_describe, &arm_names,
+            inv_name_id(obj, false, &DUNGEON, true, &arm_names,
                 &pot_names, &ring_names, &scr_names, &weap_names, &ws_names)
         ));
     }

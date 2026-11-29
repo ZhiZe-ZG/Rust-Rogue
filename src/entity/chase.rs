@@ -206,7 +206,6 @@ fn item_ids(dungeon: &Dungeon) -> Vec<ThingId> {
 pub unsafe fn runners(
     random: &mut Random,
     dungeon: &Dungeon,
-    delta: *mut IVec2,
     running: *mut u8,
     count: &std::sync::atomic::AtomicI32,
     quiet: &std::sync::atomic::AtomicI32,
@@ -223,7 +222,7 @@ pub unsafe fn runners(
     inpack: &std::sync::atomic::AtomicI32,
     last_pick: &crate::command_dispatch::CommandValue<Option<ThingId>>,
     pack_used: &std::sync::Mutex<[u8; 26]>,
-    inv_describe: *const u8,
+    inv_describe: bool,
     arm_info: *const [ObjInfo; 8],
     pot_info: *const [ObjInfo; 14],
     ring_info: *const [ObjInfo; 14],
@@ -241,7 +240,7 @@ pub unsafe fn runners(
         if !m.has(MonsterFlags::HELD) && m.has(MonsterFlags::RUN) {
             let orig_pos = m.pos;
             let wastarget = m.has(MonsterFlags::TARGET);
-            if move_monst(id, random, dungeon, delta, running, count, quiet,
+            if move_monst(id, random, dungeon, running, count, quiet,
                 to_death, kamikaze, has_hit, max_hit, no_command, vf_hit, purse,
                 fight_flush, e_levels, monsters, inpack, last_pick, pack_used,
                 inv_describe, arm_info, pot_info, ring_info, scr_info, weap_info,
@@ -251,7 +250,7 @@ pub unsafe fn runners(
             let m = Mon::get(id, dungeon).unwrap_or(m);
             let hero = hero_pos(dungeon);
             if m.has(MonsterFlags::FLY) && dist(hero.y, hero.x, m.pos.y, m.pos.x) >= 3 {
-                move_monst(id, random, dungeon, delta, running, count, quiet,
+                move_monst(id, random, dungeon, running, count, quiet,
                     to_death, kamikaze, has_hit, max_hit, no_command, vf_hit, purse,
                     fight_flush, e_levels, monsters, inpack, last_pick, pack_used,
                     inv_describe, arm_info, pot_info, ring_info, scr_info, weap_info,
@@ -280,7 +279,6 @@ pub unsafe fn move_monst(
     id: MonsterId,
     random: &mut Random,
     dungeon: &Dungeon,
-    delta: *mut IVec2,
     running: *mut u8,
     count: &std::sync::atomic::AtomicI32,
     quiet: &std::sync::atomic::AtomicI32,
@@ -297,7 +295,7 @@ pub unsafe fn move_monst(
     inpack: &std::sync::atomic::AtomicI32,
     last_pick: &crate::command_dispatch::CommandValue<Option<ThingId>>,
     pack_used: &std::sync::Mutex<[u8; 26]>,
-    inv_describe: *const u8,
+    inv_describe: bool,
     arm_info: *const [ObjInfo; 8],
     pot_info: *const [ObjInfo; 14],
     ring_info: *const [ObjInfo; 14],
@@ -312,7 +310,7 @@ pub unsafe fn move_monst(
         return 0;
     };
     if !m.has(MonsterFlags::SLOW) || m.turn {
-        if do_chase(id, random, dungeon, delta, running, count, quiet,
+        if do_chase(id, random, dungeon, running, count, quiet,
             to_death, kamikaze, has_hit, max_hit, no_command, vf_hit, purse,
             fight_flush, e_levels, monsters, inpack, last_pick, pack_used,
             inv_describe, arm_info, pot_info, ring_info, scr_info, weap_info,
@@ -324,7 +322,7 @@ pub unsafe fn move_monst(
         return 0;
     };
     if m.has(MonsterFlags::HASTE) {
-        if do_chase(id, random, dungeon, delta, running, count, quiet,
+        if do_chase(id, random, dungeon, running, count, quiet,
             to_death, kamikaze, has_hit, max_hit, no_command, vf_hit, purse,
             fight_flush, e_levels, monsters, inpack, last_pick, pack_used,
             inv_describe, arm_info, pot_info, ring_info, scr_info, weap_info,
@@ -388,7 +386,6 @@ pub unsafe fn do_chase(
     id: MonsterId,
     random: &mut Random,
     dungeon: &Dungeon,
-    delta: *mut IVec2,
     running: *mut u8,
     count: &std::sync::atomic::AtomicI32,
     quiet: &std::sync::atomic::AtomicI32,
@@ -405,7 +402,7 @@ pub unsafe fn do_chase(
     inpack: &std::sync::atomic::AtomicI32,
     last_pick: &crate::command_dispatch::CommandValue<Option<ThingId>>,
     pack_used: &std::sync::Mutex<[u8; 26]>,
-    inv_describe: *const u8,
+    inv_describe: bool,
     arm_info: *const [ObjInfo; 8],
     pot_info: *const [ObjInfo; 14],
     ring_info: *const [ObjInfo; 14],
@@ -486,12 +483,11 @@ pub unsafe fn do_chase(
             {
                 let dy = hero.y - m.pos.y;
                 let dx = hero.x - m.pos.x;
-                (*delta).y = sign(dy);
-                (*delta).x = sign(dx);
+                let delta = IVec2::new(sign(dx), sign(dy));
                 if *has_hit != 0 {
                     endmsg();
                 }
-                fire_bolt(m.pos, *delta, "flame", random, dungeon, count, quiet,
+                fire_bolt(m.pos, delta, "flame", random, dungeon, count, quiet,
                     has_hit, to_death, kamikaze, vf_hit, fight_flush, monsters,
                     weap_info, e_levels);
                 *running = false as u8;

@@ -107,7 +107,7 @@ pub unsafe fn inv_name_id(
     id: ThingId,
     drop: bool,
     dungeon: &Dungeon,
-    inv_describe: u8,
+    inv_describe: bool,
     arm_info: &[ObjInfo],
     pot_info: &[ObjInfo],
     ring_info: &[ObjInfo],
@@ -187,7 +187,7 @@ pub unsafe fn inv_name_id(
         _ => "something".to_owned(),
     };
 
-    if inv_describe != 0 {
+    if inv_describe {
         let eq = dungeon.player.equipment();
         if Some(id) == eq.armor_id() {
             name.push_str(" (being worn)");
@@ -416,10 +416,9 @@ pub unsafe fn drop(
     last_pick: &crate::command_dispatch::CommandValue<Option<ThingId>>,
     mpos: &std::sync::atomic::AtomicI32,
     msg_esc: &std::sync::atomic::AtomicU8,
-    n_objs: *mut i32,
     pack_used: &std::sync::Mutex<[u8; 26]>,
     terse: u8,
-    inv_describe: u8,
+    inv_describe: bool,
     arm_info: &[ObjInfo],
     pot_info: &[ObjInfo],
     ring_info: &[ObjInfo],
@@ -428,7 +427,7 @@ pub unsafe fn drop(
     ws_info: &[ObjInfo],
     max_stats: &std::sync::RwLock<Stats>,
 ) {
-    let Some(id) = get_item_id("drop", ItemFilter::Any, dungeon, after, again, l_last_comm, l_last_dir, l_last_pick, last_comm, last_dir, last_pick, mpos, msg_esc, n_objs, terse, inv_describe, arm_info, pot_info, ring_info, scr_info, weap_info, ws_info) else {
+    let Some(id) = get_item_id("drop", ItemFilter::Any, dungeon, after, again, l_last_comm, l_last_dir, l_last_pick, last_comm, last_dir, last_pick, mpos, msg_esc, terse, inv_describe, arm_info, pot_info, ring_info, scr_info, weap_info, ws_info).selected() else {
         return;
     };
     if !dropcheck_id(id, random, dungeon, max_stats) {
@@ -501,15 +500,15 @@ mod tests {
 
         unsafe {
             assert_eq!(
-                inv_name_id(weapon, false, &dungeon, 1, &[], &[], &[], &[], &weap_info, &[]),
+                inv_name_id(weapon, false, &dungeon, true, &[], &[], &[], &[], &weap_info, &[]),
                 "A test blade (weapon in hand)"
             );
             assert_eq!(
-                inv_name_id(weapon, true, &dungeon, 0, &[], &[], &[], &[], &weap_info, &[]),
+                inv_name_id(weapon, true, &dungeon, false, &[], &[], &[], &[], &weap_info, &[]),
                 "a test blade"
             );
             assert_eq!(
-                inv_name_id(weapon, false, &other_dungeon, 1, &[], &[], &[], &[], &weap_info, &[]),
+                inv_name_id(weapon, false, &other_dungeon, true, &[], &[], &[], &[], &weap_info, &[]),
                 ""
             );
         }
