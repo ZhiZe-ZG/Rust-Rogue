@@ -151,7 +151,7 @@ use crate::game::globals::{
     e_levels,
     fight_flush, monsters, no_move, oldpos, passgo, vf_hit,
     after, door_stop, firstmove, has_hit,
-    jump, kamikaze, lastscore, max_hit, no_command,
+    jump, kamikaze, max_hit, no_command,
     runch, running, terse, to_death,
 };
 
@@ -180,7 +180,7 @@ fn cstr_at(s: &str) -> String {
 /// command:
 /// Process the user commands.
 ///
-/// Uses globals: player, has_hit, running, door_stop, lastscore,
+/// Uses globals: player, has_hit, running, door_stop,
 /// purse, hero, jump, after, no_command,
 /// runch, to_death, lvl_obj,
 /// terse, mlist (via moat), max_hit, mp/t_flags (via to_death),
@@ -218,7 +218,6 @@ pub(crate) unsafe fn do_command(command_state: &CommandState) {
             door_stop = false as u8;
         }
         crate::daemon::Daemon::UiRender.run(0, &mut RNG.lock().unwrap());
-        lastscore = DUNGEON.player.purse.load(Ordering::Relaxed);
         let hero = hero_pos();
         crate::ui::terminal::UI.move_cursor(IVec2::new(hero.x, hero.y));
         if !((running != 0 || command_state.count.load(Ordering::Relaxed) != 0) && jump != 0) {

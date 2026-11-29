@@ -65,12 +65,8 @@ pub static mut door_stop: u8 = 0;
 pub static mut fight_flush: u8 = 0;
 /// Whether the current command is the first move.
 pub static mut firstmove: u8 = 0;
-/// Legacy long-term condition flag.
-pub static mut got_ltc: u8 = 0;
 /// Whether the player has hit during the current action.
 pub static mut has_hit: u8 = 0;
-/// Whether the game is currently running a shell command.
-pub static mut in_shell: u8 = 0;
 /// Requests a jump during movement.
 pub static mut jump: u8 = 0;
 /// Enables the kamikaze combat behavior.
@@ -96,33 +92,23 @@ pub const master_mode_enabled: u8 = 1;
 
 /// Direction used by running movement.
 pub static mut runch: Direction = Direction::None;
-/// Previous suspend signal state.
-pub static mut orig_dsusp: i32 = 0;
 /// Maximum number of scores retained in the score table.
 ///
 /// Immutable: the original never reassigned `numscores` at runtime.
 pub const NUMSCORES: u32 = 10;
 /// The number label for the scoreboard (`NUMNAME` from config.h).
 pub const NUMNAME: &str = "Ten";
-/// Current inventory display mode.
-pub static mut inv_type: i32 = 0;
 /// Maximum hit value reached by the player.
 pub static mut max_hit: i32 = 0;
 /// Armor class values indexed by armor kind.
 #[allow(non_upper_case_globals)]
 pub const a_class: [i32; MAXARMORS] = [8, 7, 7, 6, 5, 4, 4, 3];
-/// The open score file, or `None` when it is not open.
-pub static mut scoreboard: Option<std::fs::File> = None;
-/// Previous score value used by score display logic.
-pub static mut lastscore: i32 = -1;
 /// Number of commands suppressed by the current action.
 pub static mut no_command: i32 = 0;
 /// Number of movement steps suppressed by the current action.
 pub static mut no_move: i32 = 0;
 /// Current weapon-versus-foe hit value.
 pub static mut vf_hit: i32 = 0;
-/// Current random-number seed.
-pub static mut seed: i32 = 0;
 /// Experience thresholds for each player level.
 #[allow(non_upper_case_globals)]
 pub const e_levels: [i32; 21] = [
@@ -141,10 +127,6 @@ pub static mut oldrp: Option<usize> = None;
 // (`daemon.rs`, `daemons.rs`, `item/weapons.rs`, `entity/player.rs`, and
 // `game/game.rs`). They are process-wide game state, so they now live beside
 // the rest of the globals and are referenced through this module.
-
-/// Global "next hero position" used by the save/load subsystem (legacy
-/// `coord nh` in `move.c`/`state.c`).
-pub static mut nh: IVec2 = IVec2 { x: 0, y: 0 };
 
 /// Stable per-room gold positions, mirrored out of `Level` so a room-gold
 /// chase target can name a room without borrowing the locked level. Kept in

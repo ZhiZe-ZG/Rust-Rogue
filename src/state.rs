@@ -118,8 +118,11 @@ pub struct GameSnapshot {
     pub door_stop: bool,
     pub fight_flush: bool,
     pub firstmove: bool,
+    /// Compatibility-only legacy state; ignored on restore.
+    #[serde(default)]
     pub got_ltc: bool,
     pub has_hit: bool,
+    #[serde(default)]
     pub in_shell: bool,
     /// Compatibility-only scratch fields: accepted but never restored.
     #[serde(default)]
@@ -169,6 +172,7 @@ pub struct GameSnapshot {
     pub ws_made: Vec<String>,
 
     // ── numeric globals ─────────────────────────────────────────────────
+    #[serde(default)]
     pub orig_dsusp: i32,
     pub l_last_comm: Command,
     pub l_last_dir: Direction,
@@ -195,6 +199,7 @@ pub struct GameSnapshot {
     #[serde(default)]
     pub new_count: bool,
     pub food_left: i32,
+    #[serde(default = "default_lastscore")]
     pub lastscore: i32,
     pub no_command: i32,
     pub no_move: i32,
@@ -233,7 +238,12 @@ pub struct GameSnapshot {
     pub oldrp: Option<usize>,
     pub between: i32,
     pub group: i32,
+    #[serde(default)]
     pub nh: IVec2,
+}
+
+fn default_lastscore() -> i32 {
+    -1
 }
 
 // ─── Pointer-free helpers ────────────────────────────────────────────────────
@@ -455,9 +465,9 @@ unsafe fn build_snapshot() -> GameSnapshot {
         door_stop: door_stop != 0,
         fight_flush: fight_flush != 0,
         firstmove: firstmove != 0,
-        got_ltc: got_ltc != 0,
+        got_ltc: false,
         has_hit: has_hit != 0,
-        in_shell: in_shell != 0,
+        in_shell: false,
         inv_describe: true,
         jump: jump != 0,
         kamikaze: kamikaze != 0,
@@ -495,7 +505,7 @@ unsafe fn build_snapshot() -> GameSnapshot {
         ws_type: DUNGEON.ws_type().iter().map(|c| (*c).to_string()).collect(),
         ws_made: DUNGEON.ws_made().iter().map(|c| (*c).to_string()).collect(),
 
-        orig_dsusp,
+        orig_dsusp: 0,
         l_last_comm: DUNGEON.command_state.l_last_comm.get(),
         l_last_dir: DUNGEON.command_state.l_last_dir.get(),
         last_comm: DUNGEON.command_state.last_comm.get(),
@@ -504,7 +514,7 @@ unsafe fn build_snapshot() -> GameSnapshot {
         ntraps: DUNGEON.ntraps(),
         hungry_state: DUNGEON.player.hungry_state.load(std::sync::atomic::Ordering::Relaxed),
         inpack: DUNGEON.player.inpack.load(std::sync::atomic::Ordering::Relaxed),
-        inv_type,
+        inv_type: DUNGEON.inventory_display_index(),
         max_level: crate::dungeon::max_depth(),
         mpos: crate::ui::terminal::UI.get_mpos(),
         no_food: crate::dungeon::no_food(),
@@ -514,13 +524,13 @@ unsafe fn build_snapshot() -> GameSnapshot {
         run_command: Some(DUNGEON.command_state.run_command.get()),
         new_count: DUNGEON.command_state.new_count.get(),
         food_left: DUNGEON.player.food_left.load(std::sync::atomic::Ordering::Relaxed),
-        lastscore,
+        lastscore: -1,
         no_command,
         no_move,
         purse: DUNGEON.player.purse.load(std::sync::atomic::Ordering::Relaxed),
         quiet: DUNGEON.player.quiet.load(std::sync::atomic::Ordering::Relaxed),
         vf_hit,
-        seed,
+        seed: DUNGEON.seed_metadata(),
         e_levels: e_levels.to_vec(),
         delta: IVec2::ZERO,
         oldpos,
@@ -545,7 +555,7 @@ unsafe fn build_snapshot() -> GameSnapshot {
         oldrp,
         between: DUNGEON.scheduler.between(),
         group: DUNGEON.group.load(std::sync::atomic::Ordering::Relaxed),
-        nh: crate::entity::player::nh,
+        nh: IVec2::ZERO,
     }
 }
 
@@ -600,9 +610,7 @@ unsafe fn apply_snapshot(s: GameSnapshot) {
     set_flag!(door_stop);
     set_flag!(fight_flush);
     set_flag!(firstmove);
-    set_flag!(got_ltc);
     set_flag!(has_hit);
-    set_flag!(in_shell);
     set_flag!(jump);
     set_flag!(kamikaze);
     crate::ui::terminal::UI.lower_msg.store(s.lower_msg as u8, std::sync::atomic::Ordering::Relaxed);
@@ -678,7 +686,6 @@ unsafe fn apply_snapshot(s: GameSnapshot) {
     DUNGEON.set_ws_made(materials);
 
     // ── numeric globals ─────────────────────────────────────────────────
-    orig_dsusp = s.orig_dsusp;
     DUNGEON.command_state.l_last_comm.set(s.l_last_comm);
     DUNGEON.command_state.l_last_dir.set(s.l_last_dir);
     DUNGEON.command_state.last_comm.set(s.last_comm);
@@ -686,7 +693,7 @@ unsafe fn apply_snapshot(s: GameSnapshot) {
     DUNGEON.set_ntraps(s.ntraps);
     DUNGEON.player.hungry_state.store(s.hungry_state, std::sync::atomic::Ordering::Relaxed);
     DUNGEON.player.inpack.store(s.inpack, std::sync::atomic::Ordering::Relaxed);
-    inv_type = s.inv_type;
+    DUNGEON.set_inventory_display_index(s.inv_type);
     crate::dungeon::set_max_depth(s.max_level);
     crate::ui::terminal::UI.set_mpos(s.mpos);
     crate::dungeon::set_no_food(s.no_food);
@@ -700,13 +707,12 @@ unsafe fn apply_snapshot(s: GameSnapshot) {
         DUNGEON.command_state.count.store(0, Ordering::Relaxed);
     }
     DUNGEON.player.food_left.store(s.food_left, std::sync::atomic::Ordering::Relaxed);
-    lastscore = s.lastscore;
     no_command = s.no_command;
     no_move = s.no_move;
     DUNGEON.player.purse.store(s.purse, std::sync::atomic::Ordering::Relaxed);
     DUNGEON.player.quiet.store(s.quiet, std::sync::atomic::Ordering::Relaxed);
     vf_hit = s.vf_hit;
-    seed = s.seed;
+    DUNGEON.set_seed_metadata(s.seed);
     oldpos = s.oldpos;
 
     // ── in-place tables ─────────────────────────────────────────────────
@@ -853,7 +859,6 @@ unsafe fn apply_snapshot(s: GameSnapshot) {
     oldrp = s.oldrp;
     DUNGEON.scheduler.set_between(s.between);
     DUNGEON.group.store(s.group, std::sync::atomic::Ordering::Relaxed);
-    crate::entity::player::nh = s.nh;
 }
 
 #[cfg(test)]
@@ -1017,7 +1022,8 @@ mod tests {
         assert!(back.pot_info[0].know);
 
         let without_scratch = text.lines()
-            .filter(|line| !["inv_describe:", "take:", "q_comm:", "n_objs:", "dir_ch:", "delta:"]
+            .filter(|line| !["inv_describe:", "take:", "q_comm:", "n_objs:", "dir_ch:", "delta:",
+                "got_ltc:", "orig_dsusp:", "nh:", "lastscore:", "in_shell:"]
                 .iter().any(|field| line.trim_start().starts_with(field)))
             .collect::<Vec<_>>().join("\n");
         let missing_scratch: GameSnapshot = ron::de::from_str(&without_scratch)
@@ -1026,6 +1032,11 @@ mod tests {
         assert_eq!(missing_scratch.n_objs, 0);
         assert_eq!(missing_scratch.dir_ch, Direction::None);
         assert_eq!(missing_scratch.delta, IVec2::ZERO);
+        assert!(!missing_scratch.got_ltc);
+        assert!(!missing_scratch.in_shell);
+        assert_eq!(missing_scratch.orig_dsusp, 0);
+        assert_eq!(missing_scratch.nh, IVec2::ZERO);
+        assert_eq!(missing_scratch.lastscore, -1);
         assert!(missing_scratch.move_on);
 
         // Older saves include the removed score-suppression field. Serde
@@ -1072,6 +1083,18 @@ mod tests {
             // compatibility boundary, rather than leaving state for other tests.
             let original = build_snapshot();
             let mut legacy = build_snapshot();
+            let mut random = crate::rnd::RNG.lock().unwrap();
+            random.set_seed(123);
+            let expected = [random.rnd(1000), random.rnd(1000)];
+            random.set_seed(123);
+            assert_eq!(random.rnd(1000), expected[0]);
+            legacy.got_ltc = true;
+            legacy.in_shell = true;
+            legacy.orig_dsusp = 99;
+            legacy.nh = IVec2::new(99, 99);
+            legacy.lastscore = 999;
+            legacy.seed = -987;
+            legacy.inv_type = -99;
             legacy.inv_describe = false;
             legacy.take = b'!';
             legacy.q_comm = true;
@@ -1081,7 +1104,15 @@ mod tests {
             legacy.move_on = true;
             apply_snapshot(legacy);
             let restored = build_snapshot();
+            assert_eq!(random.rnd(1000), expected[1], "metadata restore must not reseed RNG");
             apply_snapshot(original);
+            assert!(!restored.got_ltc);
+            assert!(!restored.in_shell);
+            assert_eq!(restored.orig_dsusp, 0);
+            assert_eq!(restored.nh, IVec2::ZERO);
+            assert_eq!(restored.lastscore, -1);
+            assert_eq!(restored.seed, -987);
+            assert_eq!(restored.inv_type, -99);
             assert!(restored.inv_describe);
             assert_eq!(restored.take, 0);
             assert!(!restored.q_comm);

@@ -42,7 +42,7 @@ Functions in [src/item/mod.rs](src/item/mod.rs) and [src/entity/mod.rs](src/enti
 - Message cursor and escape-flag dependencies are separate shared atomic references, supplied from `UiState`; no UI lock or exclusive borrow is retained across prompts.
 - Inventory description flags are passed by value as booleans: ordinary output includes equipment annotations, while current-equipment output explicitly suppresses them. Inventory listing returns its entry count, and item selection returns an `ItemSelection` distinguishing selection, cancellation, empty choices, and exhausted repetition; there is no shared `n_objs` scratch counter.
 - Movement returns an optional pickup tile code instead of writing `take`. Direction input receives command history explicitly and returns a `DirectionChoice`, keeping the requested direction separate from a confusion-adjusted vector. Monster projectile vectors are local rather than shared `delta` storage.
-- Constants such as `terse` and immutable lookup tables remain available directly. `entity::player` retains a compatibility re-export of `nh`, but does not directly read or write that global.
+- Constants such as `terse` and immutable lookup tables remain available directly. The unused `nh` global and its `entity::player` re-export have been removed; external Rust callers using that legacy API must migrate.
 
 Callers outside these modules still obtain dependencies from the singleton owners and [src/game/globals.rs](src/game/globals.rs). External gameplay, rendering, message, and equipment helpers can still access globals internally, so passing a separate dungeon does not yet make the entire engine instance-independent or thread-safe. Parameterized `check_level()` and `chg_str()` implementations in [src/entity/player.rs](src/entity/player.rs) coexist with legacy singleton-backed versions in [src/misc.rs](src/misc.rs).
 
@@ -55,6 +55,9 @@ Callers outside these modules still obtain dependencies from the singleton owner
 - `group`: an atomic stack-group identifier counter starting at `2`. Weapon initialization receives it as a separate shared atomic reference and allocates an identifier only for stackable weapons. The saved `group` field is unchanged and restores into its owning dungeon.
 - `scheduler`: the `Scheduler` in [src/daemon.rs](src/daemon.rs), owning the 20 daemon/fuse slots and the wandering-monster `between` counter. Each callback runs after the scheduler lock is released; later slots are checked live so callbacks can cancel, extend, or schedule actions during a pass. Existing `daemons` and `between` save fields are unchanged; restoring a shorter table clears unused slots.
 - `command_state`: command history, picked-item history, replay/count bookkeeping, and `move_on`. Move-on mode suppresses automatic pickup and persists through repeated/running commands; fresh keyboard input resets it. Pickup receives the mode by value, and the existing saved `move_on` field restores into this owner.
+- `seed_metadata`: the saved seed value in an atomic counter, distinct from the live generator state. Startup supplies the selected seed explicitly to both the dungeon metadata and `Random::set_seed()`; restoration updates only metadata and leaves the live RNG stream untouched.
+- `inventory_display_index`: the numeric `inven` option in a separate atomic counter, passed individually to option display/editing and parsing. The existing `inv_type` save field is preserved, including historical out-of-range values. This option currently does not drive inventory rendering; the refactor does not add display-mode behavior.
+- `score_file`: an open-once `Mutex<Option<File>>` initialized at startup. Score readers/writers receive `&mut File` explicitly in short I/O closures. The owner lock is released before output, input, or score-lock waiting; the handle is never serialized. Existing score-file permissions, disabled behavior, and lock ordering are preserved.
 - `player`: the hero actor and its equipment, defined by `Player` in [src/game/player.rs](src/game/player.rs).
 - `Player` also owns the atomic `purse`, `food_left`, `hungry_state`, and `quiet` counters, plus a separately locked `max_stats` snapshot. Maximum-stat locks are held only for short reads/updates, never across input or gameplay callbacks. Item/entity dependencies remain individual shared atomic or lock references; save field names and initial values are unchanged.
 - Player inventory accounting is also owned by `Player`: atomic `inpack` preserves the legacy capacity rules (grouped missile stacks count as one), and mutex-protected `pack_used` allocates inventory letters. These are separate explicit dependencies, with no bitmap lock retained across callbacks. They are not derived from pack length, which would change stack behavior; existing snapshot fields remain unchanged.
@@ -86,9 +89,7 @@ The remaining mutable game-state bucket is in [src/game/globals.rs](src/game/glo
 - `door_stop`: stops movement when a door is encountered.
 - `fight_flush`: requests a fight/flush update after combat resolution.
 - `firstmove`: indicates the first move in the current turn cycle.
-- `got_ltc`: records whether terminal control characters were captured.
 - `has_hit`: tracks a pending abbreviated combat message so subsequent output can append to or finish it; it is not the attack-success result.
-- `in_shell`: whether the game is in the shell/command mode.
 - `jump`: suppresses intermediate screen updates during running.
 - `kamikaze`: enables the special kamikaze behavior.
 - `passgo`: controls automatic passage-following during running.
@@ -103,24 +104,18 @@ The remaining mutable game-state bucket is in [src/game/globals.rs](src/game/glo
 
 #### Player / inventory / progress state
 
-- `orig_dsusp`: original terminal delayed-suspend character.
 - `NUMSCORES`: immutable maximum number of retained scores; `NUMNAME` is its display label.
-- `inv_type`: current inventory display type.
 - `max_hit`: maximum hit value used by combat calculations.
 - `a_class`: constant armor class table used by the game.
-- `scoreboard`: open score file handle.
-- `lastscore`: most recently recorded score value.
 - `no_command`: remaining turns during which commands are suppressed.
 - `no_move`: remaining turns during which movement is blocked.
 - `vf_hit`: venus-flytrap hit counter state.
-- `seed`: RNG seed.
 - `e_levels`: constant experience thresholds per level.
 - `oldpos`: previous player position.
 - `oldrp`: previous room index, represented by `Option<usize>`.
 
 #### Runtime tables and arrays
 
-- `nh`: legacy next-hero-position state retained for save compatibility; also re-exported by `entity::player`. Current movement computes its next position locally.
 - `ROOM_GOLD`: stable per-room gold positions for chase targets.
 - `monsters`: monster prototype table used for monster metadata and stats.
 - `things`: top-level object category metadata.
@@ -202,6 +197,8 @@ The `a_class`, `e_levels`, and `inv_t_names` snapshot fields are likewise retain
 The hero, pack, and equipment are read from `DUNGEON.player`, and item records are read from `DUNGEON.objects`. Restoration allocates fresh arena handles and reconnects saved item references. The snapshot retains a `terse` field for format compatibility, but restoring it does not change the fixed verbose output mode. The saved `seed` field is not a serialized copy of the live `StdRng` state.
 
 The `inv_describe`, `take`, `q_comm`, `n_objs`, `dir_ch`, and `delta` snapshot fields are compatibility-only: older values are accepted but ignored, and missing fields are accepted. New snapshots write detailed-description mode and empty scratch values. Ordinary descriptions always include equipment annotations regardless of an older saved `inv_describe` override. `move_on` remains live saved command state, not a compatibility-only field; the save header/version is unchanged.
+
+The removed `got_ltc`, `orig_dsusp`, `nh`, `lastscore`, and `in_shell` globals also retain defaulted compatibility-only snapshot fields. Old overrides are accepted but ignored; new snapshots write `false`, `0`, a zero vector, `-1`, and `false`, respectively. The `seed` and `inv_type` fields remain live saved metadata/options sourced from `Dungeon`. Restore no longer replaces the live RNG with a process-id seed and does not reseed it from saved metadata; this preserves the current stream, not the original saved RNG position.
 
 Score recording is no longer suppressed by wizard-mode use. The former score-suppression field is omitted from new snapshots; its presence in older saves is ignored during deserialization.
 

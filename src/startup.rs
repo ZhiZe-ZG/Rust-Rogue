@@ -13,11 +13,10 @@ use crate::dungeon::DUNGEON;
 use crate::entity::chase::roomin;
 use crate::entity::player::MonsterFlags;
 use crate::game::globals::{
-    after, in_shell, inv_type, oldpos, oldrp, playing,
-    seed, to_death,
+    after, oldpos, oldrp, playing, to_death,
 };
 use crate::init::{init_colors, init_materials, init_names, init_player, init_probs, init_stones};
-use crate::machdep::{init_check, open_score, setup};
+use crate::machdep::{init_check, setup, SCOREFILE, SCOREFILE_ENABLED};
 use crate::options::parse_opts;
 use crate::rip::score;
 use crate::rnd::RNG;
@@ -209,14 +208,15 @@ unsafe fn init_identity(had_options: bool) {
 }
 
 /// Seed the RNG from the command line, or from the clock and process id.
-unsafe fn init_seed(seed_arg: Option<i32>) {
+fn init_seed(seed_arg: Option<i32>, dungeon: &crate::dungeon::Dungeon, random: &mut crate::rnd::Random) {
     let now_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i32)
         .unwrap_or(0);
     let clock_seed = now_secs + std::process::id() as i32;
-    seed = seed_arg.unwrap_or(clock_seed);
-    RNG.lock().unwrap().set_seed(seed);
+    let seed = seed_arg.unwrap_or(clock_seed);
+    dungeon.set_seed_metadata(seed);
+    random.set_seed(seed);
 }
 
 /// Build the object/trap/colour tables and the initial player.
@@ -245,9 +245,9 @@ unsafe fn start_game_daemons() {
 /// The main loop of the program.  Loop until the game is over,
 /// refreshing things and looking at the proper times.
 ///
-/// Uses globals: inv_type, oldpos, oldrp, playing.
+/// Uses globals: oldpos, oldrp, playing, and the owned inventory option.
 pub unsafe fn main_loop_step() {
-    inv_type = INV_CLEAR;
+    DUNGEON.set_inventory_display_index(INV_CLEAR);
 
     /*
      * parse environment declaration of options
@@ -301,7 +301,7 @@ pub unsafe fn quit(from_command: bool) {
 /// shell:
 /// Let them escape for a while.
 ///
-/// Uses globals: in_shell, after.
+/// Uses globals: after.
 pub unsafe fn shell() {
     /*
      * Set the terminal back to original mode
@@ -310,7 +310,6 @@ pub unsafe fn shell() {
     output::refresh();
     output::flush_now();
     let _ = std::io::stdout().write_all(b"\n");
-    in_shell = 1;
     after = 0;
     let _ = std::io::stdout().flush();
     /*
@@ -325,7 +324,6 @@ pub unsafe fn shell() {
     print!("\n[Press return to continue]");
     let _ = std::io::stdout().flush();
     terminal::UI.raw();
-    in_shell = 0;
     wait_for('\n');
 }
 
@@ -364,9 +362,9 @@ unsafe fn run_startup(parameter: CommandLineParameter) -> Result<i32, StartupErr
 
     let had_options = parse_rogueopts();
     init_identity(had_options);
-    init_seed(seed_arg);
+    init_seed(seed_arg, &DUNGEON, &mut RNG.lock().unwrap());
 
-    open_score();
+    DUNGEON.open_score(std::path::Path::new(SCOREFILE), SCOREFILE_ENABLED);
     drop_privileges()?;
     install_signal_handlers().map_err(StartupError::SignalHandlers)?;
 

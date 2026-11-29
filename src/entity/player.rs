@@ -877,7 +877,6 @@ unsafe fn try_passgo_turn(
 ///
 /// Re-exported from [`crate::game::globals`], the single owner of process-wide
 /// game state.
-pub use crate::game::globals::nh;
 
 /// do_run:
 /// Start the hero running in the chosen direction.

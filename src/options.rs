@@ -6,6 +6,7 @@ use crate::draw::{erase_lamp, look};
 use crate::ui::input::{readchar, wait_for, ERASE_KEY, KILL_KEY};
 use crate::ui::output;
 use glam::IVec2;
+use std::sync::atomic::{AtomicI32, Ordering};
 
 const ESCAPE: i32 = 27;
 const NORM: i32 = 0;
@@ -96,12 +97,12 @@ pub struct OPTION {
     o_prompt: &'static str,
     o_target: OptTarget,
     o_str: StrTarget,
-    o_putfunc: unsafe fn(&OPTION),
-    o_getfunc: unsafe fn(&OPTION) -> i32,
+    o_putfunc: unsafe fn(&OPTION, &AtomicI32),
+    o_getfunc: unsafe fn(&OPTION, &AtomicI32) -> i32,
 }
 
 use crate::game::globals::{
-    after, fight_flush, inv_type, jump, passgo, see_floor, tombstone,
+    after, fight_flush, jump, passgo, see_floor, tombstone,
 };
 
 unsafe fn hero_pos() -> IVec2 {
@@ -217,13 +218,14 @@ unsafe fn pr_optname_slot(op: &OPTION) {
 }
 
 pub unsafe fn option() {
+    let inventory_index = crate::dungeon::DUNGEON.inventory_display_index_atomic();
     let mut optlist = option_list();
     let mut retval: i32;
 
     crate::ui::terminal::UI.clear();
     for item in optlist.iter() {
         pr_optname_slot(item);
-        (item.o_putfunc)(item);
+        (item.o_putfunc)(item, inventory_index);
         crate::ui::terminal::UI.write_glyph('\n');
     }
 
@@ -231,7 +233,7 @@ pub unsafe fn option() {
     for index in 0..optlist.len() {
         let item = &optlist[index];
         pr_optname_slot(item);
-        retval = (item.o_getfunc)(item);
+        retval = (item.o_getfunc)(item, inventory_index);
         if retval == QUIT {
             break;
         }
@@ -251,7 +253,7 @@ pub unsafe fn option() {
     after = false as u8;
 }
 
-unsafe fn put_bool(op: &OPTION) {
+unsafe fn put_bool(op: &OPTION, _inventory_index: &AtomicI32) {
     let on = match op.o_target.bool_flag() {
         Some(flag) => flag.get(),
         None => false,
@@ -259,19 +261,19 @@ unsafe fn put_bool(op: &OPTION) {
     crate::ui::terminal::UI.write_text(if on { "True" } else { "False" });
 }
 
-unsafe fn put_str(op: &OPTION) {
+unsafe fn put_str(op: &OPTION, _inventory_index: &AtomicI32) {
     let text = str_target_value(op.o_str);
     crate::ui::terminal::UI.write_text(&text);
 }
 
-unsafe fn put_inv_t(_op: &OPTION) {
-    let idx = inv_type as usize;
+unsafe fn put_inv_t(_op: &OPTION, inventory_index: &AtomicI32) {
+    let idx = inventory_index.load(Ordering::Relaxed) as usize;
     if idx < INV_T_NAME_LEN {
         crate::ui::terminal::UI.write_text(&crate::game::globals::inv_t_name(idx));
     }
 }
 
-unsafe fn get_bool(op: &OPTION) -> i32 {
+unsafe fn get_bool(op: &OPTION, _inventory_index: &AtomicI32) -> i32 {
     let Some(flag) = op.o_target.bool_flag() else {
         return NORM;
     };
@@ -308,12 +310,12 @@ unsafe fn get_bool(op: &OPTION) -> i32 {
     NORM
 }
 
-unsafe fn get_sf(op: &OPTION) -> i32 {
+unsafe fn get_sf(op: &OPTION, inventory_index: &AtomicI32) -> i32 {
     let Some(flag) = op.o_target.bool_flag() else {
         return NORM;
     };
     let was_sf = flag.get();
-    let retval = get_bool(op);
+    let retval = get_bool(op, inventory_index);
     if retval == QUIT {
         return QUIT;
     }
@@ -380,7 +382,7 @@ pub unsafe fn read_line(initial: &str) -> Option<String> {
 
 /// Read a line of text and store it in the option's
 /// target. Returns the legacy `get_str` status code.
-pub unsafe fn get_str(op: &OPTION) -> i32 {
+pub unsafe fn get_str(op: &OPTION, _inventory_index: &AtomicI32) -> i32 {
     let initial = str_target_value(op.o_str);
     match read_line(&initial) {
         None => QUIT,
@@ -391,40 +393,27 @@ pub unsafe fn get_str(op: &OPTION) -> i32 {
     }
 }
 
-unsafe fn get_inv_t(_op: &OPTION) -> i32 {
+unsafe fn get_inv_t(_op: &OPTION, inventory_index: &AtomicI32) -> i32 {
     let mut bad = true;
 
     let origin = crate::ui::terminal::UI.cursor_pos();
+    let inv_type = inventory_index.load(Ordering::Relaxed);
     if inv_type >= 0 && inv_type < INV_T_NAME_LEN as i32 {
         crate::ui::terminal::UI.write_text(&crate::game::globals::inv_t_name(inv_type as usize));
     }
     while bad {
         crate::ui::terminal::UI.move_cursor(origin);
         output::refresh();
-        match readchar() {
-            ch if ch == 'o' as i32 || ch == 'O' as i32 => {
-                inv_type = INV_OVER;
-                bad = false;
-            }
-            ch if ch == 's' as i32 || ch == 'S' as i32 => {
-                inv_type = INV_SLOW;
-                bad = false;
-            }
-            ch if ch == 'c' as i32 || ch == 'C' as i32 => {
-                inv_type = INV_CLEAR;
-                bad = false;
-            }
-            ch if ch == '\n' as i32 || ch == '\r' as i32 => {
-                bad = false;
-            }
-            ESCAPE => return QUIT,
-            ch if ch == '-' as i32 => return MINUS,
-            _ => {
+        match edit_inventory_index(inventory_index, readchar()) {
+            Some(NORM) => bad = false,
+            Some(status) => return status,
+            None => {
                 crate::ui::terminal::UI.move_cursor(IVec2::new(origin.x + 15, origin.y));
                 crate::ui::terminal::UI.write_text("(O, S, or C)");
             }
         }
     }
+    let inv_type = inventory_index.load(Ordering::Relaxed);
     if inv_type >= 0 && inv_type < INV_T_NAME_LEN as i32 {
         let name = crate::game::globals::inv_t_name(inv_type as usize);
         let out = format!("{}\n", name);
@@ -434,9 +423,29 @@ unsafe fn get_inv_t(_op: &OPTION) -> i32 {
     NORM
 }
 
+/// Pure option state transition, independent of the singleton and terminal.
+fn edit_inventory_index(index: &AtomicI32, key: i32) -> Option<i32> {
+    let value = match key {
+        ch if ch == 'o' as i32 || ch == 'O' as i32 => INV_OVER,
+        ch if ch == 's' as i32 || ch == 'S' as i32 => INV_SLOW,
+        ch if ch == 'c' as i32 || ch == 'C' as i32 => INV_CLEAR,
+        ch if ch == '\n' as i32 || ch == '\r' as i32 => return Some(NORM),
+        ESCAPE => return Some(QUIT),
+        ch if ch == '-' as i32 => return Some(MINUS),
+        _ => return None,
+    };
+    index.store(value, Ordering::Relaxed);
+    Some(NORM)
+}
+
 /// Parse a `ROGUEOPTS`-style string, applying each recognised option. The
 /// string is processed as Rust `&str`; no C string calls are used.
 pub unsafe fn parse_opts(s: &str) {
+    parse_opts_with_inventory_index(s, crate::dungeon::DUNGEON.inventory_display_index_atomic());
+}
+
+/// Parse options with the inventory setting supplied as an individual dependency.
+unsafe fn parse_opts_with_inventory_index(s: &str, inventory_index: &AtomicI32) {
     let bytes = s.as_bytes();
     let mut i = 0usize;
     let option_list = option_list();
@@ -485,7 +494,7 @@ pub unsafe fn parse_opts(s: &str) {
                                 == &crate::game::globals::inv_t_name(idx)
                                     [..1.min(crate::game::globals::inv_t_name(idx).len())]
                             {
-                                inv_type = idx as i32;
+                                inventory_index.store(idx as i32, Ordering::Relaxed);
                                 break;
                             }
                         }
@@ -545,6 +554,35 @@ pub fn filter_printable(src: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inventory_option_edits_only_the_supplied_index() {
+        let index = AtomicI32::new(-99);
+        let other = AtomicI32::new(INV_CLEAR);
+        for (key, value) in [('o', INV_OVER), ('O', INV_OVER), ('s', INV_SLOW),
+            ('S', INV_SLOW), ('c', INV_CLEAR), ('C', INV_CLEAR)] {
+            assert_eq!(edit_inventory_index(&index, key as i32), Some(NORM));
+            assert_eq!(index.load(Ordering::Relaxed), value);
+        }
+        index.store(-99, Ordering::Relaxed);
+        for (key, result) in [('\n' as i32, Some(NORM)), ('\r' as i32, Some(NORM)),
+            (ESCAPE, Some(QUIT)), ('-' as i32, Some(MINUS)), ('?' as i32, None)] {
+            assert_eq!(edit_inventory_index(&index, key), result);
+            assert_eq!(index.load(Ordering::Relaxed), -99);
+        }
+        assert_eq!(other.load(Ordering::Relaxed), INV_CLEAR);
+    }
+
+    #[test]
+    fn inventory_option_parser_uses_the_supplied_dependency() {
+        let index = AtomicI32::new(-99);
+        for (text, value) in [("inven=O", INV_OVER), ("inven=S", INV_SLOW), ("inven=C", INV_CLEAR)] {
+            unsafe { parse_opts_with_inventory_index(text, &index); }
+            assert_eq!(index.load(Ordering::Relaxed), value);
+        }
+        unsafe { parse_opts_with_inventory_index("inven=X", &index); }
+        assert_eq!(index.load(Ordering::Relaxed), INV_CLEAR);
+    }
 
     #[test]
     fn terse_is_not_a_runtime_option() {

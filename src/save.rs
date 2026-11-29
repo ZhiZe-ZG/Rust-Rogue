@@ -4,7 +4,6 @@
 //! with the Rust standard library (`std::fs`, `std::io`) rather than C stdio.
 use crate::machdep::setup;
 use crate::options::read_line;
-use crate::rnd::RNG;
 use crate::startup::{main_loop_step, request_exit};
 use crate::state::{rs_restore_file, rs_save_file};
 use crate::ui::input::{self, readchar};
@@ -261,7 +260,8 @@ pub unsafe fn restore(file: &str) -> Result<(), RestoreError> {
     }
 
     crate::game::globals::set_file_name(file_name.clone());
-    RNG.lock().unwrap().set_seed(std::process::id() as i32);
+    // Seed metadata is restored by the snapshot; leave the live RNG stream
+    // untouched rather than replacing it with a process-id seed.
     msg_str(&format!("file name: {}", file_name));
     main_loop_step();
     Ok(())

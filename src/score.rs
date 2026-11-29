@@ -2,7 +2,8 @@
 //!
 //! Ported from `src/c/score.c` to Rust; reads and writes the legacy on-disk
 //! top-ten score-file format.
-use crate::game::globals::{NUMSCORES, scoreboard};
+use crate::game::globals::NUMSCORES;
+use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 
 const MAXSTR: usize = 1024;
@@ -35,12 +36,8 @@ fn parse_scoreline(line: &[u8]) -> Option<(u32, i32, u32, u16, i32, u32)> {
 }
 
 /// Reads the on-disk scoreboard into the caller-provided score slice using the legacy file format.
-pub unsafe fn rd_score(top_ten: &mut [Score]) {
+pub fn rd_score(file: &mut File, top_ten: &mut [Score]) {
     let mut scoreline = [0u8; SCORELINE_LEN];
-
-    let Some(file) = scoreboard.as_mut() else {
-        return;
-    };
 
     let _ = file.seek(SeekFrom::Start(0));
 
@@ -61,12 +58,8 @@ pub unsafe fn rd_score(top_ten: &mut [Score]) {
 }
 
 /// Serializes the caller-provided score slice back into the legacy scoreboard file format.
-pub unsafe fn wr_score(top_ten: &[Score]) {
+pub fn wr_score(file: &mut File, top_ten: &[Score]) {
     let mut scoreline = [0u8; SCORELINE_LEN];
-
-    let Some(file) = scoreboard.as_mut() else {
-        return;
-    };
 
     let _ = file.seek(SeekFrom::Start(0));
 
@@ -98,3 +91,49 @@ pub unsafe fn wr_score(top_ten: &[Score]) {
 // the struct's sibling types above.
 #[allow(dead_code)]
 type Char = u8;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(value: i32) -> Score {
+        let mut name = [0; MAXSTR];
+        name[0] = b'A' + value as u8;
+        Score {
+            sc_uid: value as u32 + 10,
+            sc_score: value * 100,
+            sc_flags: value as u32,
+            sc_monster: value as u16 + 20,
+            sc_name: name,
+            sc_level: value + 1,
+            sc_time: 0x1234 + value as u32,
+        }
+    }
+
+    #[test]
+    fn explicit_file_io_preserves_fixed_width_records_and_rewinds() {
+        let path = std::env::temp_dir().join(format!("rogue-score-io-{}-{}.dat",
+            std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let mut file = std::fs::OpenOptions::new().read(true).write(true)
+            .create_new(true).open(&path).unwrap();
+        let records = [entry(1), entry(2)];
+        wr_score(&mut file, &records);
+        assert_eq!(file.stream_position().unwrap(), 0);
+        assert_eq!(file.metadata().unwrap().len(), (2 * (MAXSTR + SCORELINE_LEN)) as u64);
+        file.seek(SeekFrom::End(0)).unwrap();
+        let mut loaded = [entry(0), entry(0)];
+        rd_score(&mut file, &mut loaded);
+        assert_eq!(file.stream_position().unwrap(), 0);
+        for (expected, actual) in records.iter().zip(&loaded) {
+            assert_eq!(actual.sc_name, expected.sc_name);
+            assert_eq!(actual.sc_uid, expected.sc_uid);
+            assert_eq!(actual.sc_score, expected.sc_score);
+            assert_eq!(actual.sc_flags, expected.sc_flags);
+            assert_eq!(actual.sc_monster, expected.sc_monster);
+            assert_eq!(actual.sc_level, expected.sc_level);
+            assert_eq!(actual.sc_time, expected.sc_time);
+        }
+        drop(file);
+        std::fs::remove_file(path).unwrap();
+    }
+}

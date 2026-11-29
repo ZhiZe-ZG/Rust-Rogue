@@ -127,7 +127,7 @@ pub unsafe fn score(amount: i32, flags: i32, monst: u8) {
         output::refresh();
     }
 
-    rd_score(top_ten.as_mut_slice());
+    DUNGEON.with_score_file(|file| rd_score(file, top_ten.as_mut_slice()));
 
     let mut sc2 = None;
     {
@@ -229,7 +229,7 @@ pub unsafe fn score(amount: i32, flags: i32, monst: u8) {
     }
 
     if sc2.is_some() && lock_sc() != 0 {
-        wr_score(top_ten.as_slice());
+        DUNGEON.with_score_file(|file| wr_score(file, top_ten.as_slice()));
         unlock_sc();
     }
 }

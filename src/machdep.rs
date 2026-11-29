@@ -12,14 +12,14 @@ use std::fs::{File, OpenOptions};
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::game::globals::scoreboard;
+use std::path::Path;
 use crate::ui::terminal;
 
 // Build-time feature flags mirroring config.h for the standard build.
-const SCOREFILE_ENABLED: bool = true; // config.h: #define SCOREFILE "rogue.scr"
+pub(crate) const SCOREFILE_ENABLED: bool = true; // config.h: #define SCOREFILE "rogue.scr"
 const LOCKFILE_ENABLED: bool = true; // config.h: #define LOCKFILE "rogue.lck"
 
-const SCOREFILE: &str = "rogue.scr";
+pub(crate) const SCOREFILE: &str = "rogue.scr";
 const LOCKFILE: &str = "rogue.lck";
 
 /// `FILE *lfd` from mach_dep.c -- handle of the scoreboard lock file.
@@ -61,21 +61,21 @@ pub unsafe fn init_check() {
 /// open_score:
 /// Open up the score file for future use.
 ///
-/// Uses globals: scoreboard.
-pub unsafe fn open_score() {
-    if !SCOREFILE_ENABLED {
-        scoreboard = None;
+/// The supplied slot is opened once, or reseeked when already open.
+pub fn open_score(slot: &mut Option<File>, path: &Path, enabled: bool) {
+    if !enabled {
+        *slot = None;
         return;
     }
 
-    if let Some(file) = scoreboard.as_mut() {
+    if let Some(file) = slot.as_mut() {
         use std::io::Seek;
         let _ = file.seek(std::io::SeekFrom::Start(0));
         return;
     }
 
     // "r+" then fall back to "w+" when the file does not exist.
-    scoreboard = match OpenOptions::new().read(true).write(true).open(SCOREFILE) {
+    *slot = match OpenOptions::new().read(true).write(true).open(path) {
         Ok(file) => Some(file),
         Err(err) => {
             if err.kind() == std::io::ErrorKind::NotFound {
@@ -84,23 +84,26 @@ pub unsafe fn open_score() {
                     .write(true)
                     .create(true)
                     .truncate(true)
-                    .open(SCOREFILE);
+                    .open(path);
                 match created {
                     Ok(file) => {
-                        use std::os::unix::fs::PermissionsExt;
-                        let _ = std::fs::set_permissions(
-                            SCOREFILE,
-                            std::fs::Permissions::from_mode(0o664),
-                        );
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::PermissionsExt;
+                            let _ = std::fs::set_permissions(
+                                path,
+                                std::fs::Permissions::from_mode(0o664),
+                            );
+                        }
                         Some(file)
                     }
                     Err(err) => {
-                        eprintln!("Could not open {} for writing: error {}", SCOREFILE, err);
+                        eprintln!("Could not open {} for writing: error {}", path.display(), err);
                         None
                     }
                 }
             } else {
-                eprintln!("Could not open {} for writing: error {}", SCOREFILE, err);
+                eprintln!("Could not open {} for writing: error {}", path.display(), err);
                 None
             }
         }
