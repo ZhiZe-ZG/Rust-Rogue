@@ -44,7 +44,7 @@ const NORM: i32 = 0;
 const F_SEEN: u8 = 0x40;
 
 use crate::game::globals::{
-    e_levels, no_command, terse,
+    e_levels, terse,
 };
 
 #[inline]
@@ -235,9 +235,9 @@ pub fn add_str(sp: &mut u32, amt: i32) {
     }
 }
 
-pub unsafe fn add_haste(potion: bool, random: &mut Random) -> bool {
+pub unsafe fn add_haste(potion: bool, random: &mut Random, no_command: &std::sync::atomic::AtomicI32) -> bool {
     if player_has(MonsterFlags::HASTE) {
-        no_command += random.rnd(8);
+        crate::command_dispatch::add_disabled_turns(no_command, random.rnd(8));
         DUNGEON.player.remove_flag(MonsterFlags::RUN | MonsterFlags::HASTE);
         extinguish(Daemon::Nohaste);
         msg_str("you faint from exhaustion");
@@ -351,6 +351,50 @@ fn confuse_direction(choice: &mut crate::direction::DirectionChoice, random: &mu
 #[cfg(test)]
 mod direction_choice_tests {
     use super::*;
+
+    #[test]
+    fn haste_exhaustion_adds_to_supplied_counter_including_zero_draw() {
+        use std::sync::atomic::{AtomicI32, Ordering};
+        let mut random = RNG.lock().unwrap();
+        let original_flags = DUNGEON.player.flags();
+        let original_actions = DUNGEON.scheduler.snapshot();
+        let original_between = DUNGEON.scheduler.between();
+        let original_disabled = DUNGEON.command_state.no_command.load(Ordering::Relaxed);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            let supplied = AtomicI32::new(-3);
+            DUNGEON.scheduler.restore(&[]);
+            DUNGEON.command_state.no_command.store(27, Ordering::Relaxed);
+            for zero in [true, false] {
+                let seed = (0..100).find(|&seed| {
+                    random.set_seed(seed);
+                    (random.rnd(8) == 0) == zero
+                }).expect("seed exercising exhaustion duration");
+                random.set_seed(seed);
+                let expected = random.rnd(8);
+                let expected_next = random.rnd(10000);
+                random.set_seed(seed);
+                supplied.store(-3, Ordering::Relaxed);
+                DUNGEON.player.add_flag(MonsterFlags::RUN | MonsterFlags::HASTE);
+                fuse(Daemon::Nohaste, 0, 10, AFTER);
+                assert!(!add_haste(true, &mut random, &supplied));
+                assert_eq!(supplied.load(Ordering::Relaxed), -3 + expected);
+                assert_eq!(random.rnd(10000), expected_next);
+                assert!(!DUNGEON.player.has_flag(MonsterFlags::RUN));
+                assert!(!DUNGEON.player.has_flag(MonsterFlags::HASTE));
+                assert!(!DUNGEON.scheduler.snapshot().iter()
+                    .any(|slot| slot.d_type != 0 && slot.d_func == Some(Daemon::Nohaste)));
+                assert_eq!(DUNGEON.command_state.no_command.load(Ordering::Relaxed), 27);
+            }
+        }));
+        DUNGEON.player.with_monster_mut(|hero| hero.t_flags = original_flags);
+        DUNGEON.scheduler.restore(&original_actions);
+        DUNGEON.scheduler.set_between(original_between);
+        DUNGEON.command_state.no_command.store(original_disabled, Ordering::Relaxed);
+        drop(random);
+        if let Err(error) = result {
+            std::panic::resume_unwind(error);
+        }
+    }
 
     #[test]
     fn confusion_changes_only_the_effective_vector() {

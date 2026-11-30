@@ -40,7 +40,7 @@ const STARVETIME: i32 = 850;
 // ─── Extern C globals ────────────────────────────────────────────────────────
 
 use crate::game::globals::{
-    after, no_command, running, terse, to_death,
+    after, running, terse, to_death,
 };
 
 // ─── Module-local helpers ─────────────────────────────────────────────────────
@@ -61,7 +61,7 @@ fn monster_view(id: crate::game::MonsterId) -> Option<(IVec2, u8, u8, MonsterFla
 // ─── Daemon / fuse callbacks ──────────────────────────────────────────────────
 
 /// Apply the effects of searching and teleportation rings.
-pub unsafe fn ring_effects(random: &mut Random) {
+pub unsafe fn ring_effects(random: &mut Random, no_move: &std::sync::atomic::AtomicI32) {
     let equipment = DUNGEON.player.equipment();
     for hand in 0..2usize {
         match equipment.ring_type(hand) {
@@ -69,7 +69,7 @@ pub unsafe fn ring_effects(random: &mut Random) {
             Some(RingType::Teleport) => {
                 if random.rnd(50) == 0
                 {
-                    crate::wizard::teleport(random, DUNGEON.see_floor_atomic(), DUNGEON.jump_atomic(), &DUNGEON.command_state.firstmove, &DUNGEON.command_state.door_stop, &DUNGEON.command_state.runch, &DUNGEON.lamp_history);
+                    crate::wizard::teleport(random, DUNGEON.see_floor_atomic(), DUNGEON.jump_atomic(), &DUNGEON.command_state.firstmove, &DUNGEON.command_state.door_stop, &DUNGEON.command_state.runch, &DUNGEON.lamp_history, no_move);
                 }
             }
             _ => {}
@@ -185,7 +185,7 @@ pub unsafe fn nohaste() {
 
 /// stomach:
 /// Digest the hero's food.
-pub unsafe fn stomach(random: &mut Random) {
+pub unsafe fn stomach(random: &mut Random, no_command: &std::sync::atomic::AtomicI32) {
     let orig_hungry = DUNGEON.player.hungry_state.load(Ordering::Relaxed);
 
     if DUNGEON.player.food_left.load(Ordering::Relaxed) <= 0 {
@@ -198,12 +198,12 @@ pub unsafe fn stomach(random: &mut Random) {
             }
         }
         // The hero is fainting.
-        if no_command != 0
+        if no_command.load(Ordering::Relaxed) != 0
             || random.rnd(5) != 0
         {
             return;
         }
-        no_command += random.rnd(8) + 4;
+        crate::command_dispatch::add_disabled_turns(no_command, random.rnd(8) + 4);
         DUNGEON.player.hungry_state.store(3, Ordering::Relaxed);
         if terse == 0 {
             addmsg_str(choose_str(
@@ -343,4 +343,72 @@ pub unsafe fn land() {
         "bummer!  You've hit the ground",
         "you float gently to the ground",
     ));
+}
+
+#[cfg(test)]
+mod action_disable_tests {
+    use super::*;
+    use std::sync::atomic::AtomicI32;
+
+    #[test]
+    fn stomach_uses_supplied_counter_and_short_circuits_rng_while_disabled() {
+        let mut random = crate::rnd::RNG.lock().unwrap();
+        let original_food = DUNGEON.player.food_left.load(Ordering::Relaxed);
+        let original_hunger = DUNGEON.player.hungry_state.load(Ordering::Relaxed);
+        let original_flags = DUNGEON.player.flags();
+        let original_count = DUNGEON.command_state.count.load(Ordering::Relaxed);
+        let original_disabled = DUNGEON.command_state.no_command.load(Ordering::Relaxed);
+        unsafe {
+            let original_running = running;
+            let original_to_death = to_death;
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                DUNGEON.command_state.no_command.store(27, Ordering::Relaxed);
+                let supplied = AtomicI32::new(3);
+                for disabled in [3, -1] {
+                    supplied.store(disabled, Ordering::Relaxed);
+                    DUNGEON.player.food_left.store(0, Ordering::Relaxed);
+                    random.set_seed(42);
+                    let expected_next = random.rnd(10000);
+                    random.set_seed(42);
+                    stomach(&mut random, &supplied);
+                    assert_eq!(DUNGEON.player.food_left.load(Ordering::Relaxed), -1);
+                    assert_eq!(supplied.load(Ordering::Relaxed), disabled);
+                    assert_eq!(random.rnd(10000), expected_next);
+                }
+                let seed = (0..100).find(|&seed| {
+                    random.set_seed(seed);
+                    random.rnd(5) == 0
+                }).expect("a seed that faints");
+                random.set_seed(seed);
+                assert_eq!(random.rnd(5), 0);
+                let expected = random.rnd(8) + 4;
+                let expected_next = random.rnd(10000);
+                random.set_seed(seed);
+                supplied.store(0, Ordering::Relaxed);
+                DUNGEON.player.food_left.store(0, Ordering::Relaxed);
+                DUNGEON.player.hungry_state.store(0, Ordering::Relaxed);
+                DUNGEON.player.add_flag(MonsterFlags::RUN);
+                DUNGEON.command_state.count.store(9, Ordering::Relaxed);
+                stomach(&mut random, &supplied);
+                assert_eq!(supplied.load(Ordering::Relaxed), expected);
+                assert_eq!(random.rnd(10000), expected_next);
+                assert_eq!(DUNGEON.player.food_left.load(Ordering::Relaxed), -1);
+                assert_eq!(DUNGEON.player.hungry_state.load(Ordering::Relaxed), 3);
+                assert!(!DUNGEON.player.has_flag(MonsterFlags::RUN));
+                assert_eq!(DUNGEON.command_state.count.load(Ordering::Relaxed), 0);
+                assert_eq!(DUNGEON.command_state.no_command.load(Ordering::Relaxed), 27);
+            }));
+            DUNGEON.player.food_left.store(original_food, Ordering::Relaxed);
+            DUNGEON.player.hungry_state.store(original_hunger, Ordering::Relaxed);
+            DUNGEON.player.with_monster_mut(|hero| hero.t_flags = original_flags);
+            DUNGEON.command_state.count.store(original_count, Ordering::Relaxed);
+            DUNGEON.command_state.no_command.store(original_disabled, Ordering::Relaxed);
+            running = original_running;
+            to_death = original_to_death;
+            drop(random);
+            if let Err(error) = result {
+                std::panic::resume_unwind(error);
+            }
+        }
+    }
 }

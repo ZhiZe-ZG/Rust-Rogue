@@ -104,8 +104,6 @@ The remaining mutable game-state bucket is in [src/game/globals.rs](src/game/glo
 - `NUMSCORES`: immutable maximum number of retained scores; `NUMNAME` is its display label.
 - `max_hit`: maximum hit value used by combat calculations.
 - `a_class`: constant armor class table used by the game.
-- `no_command`: remaining turns during which commands are suppressed.
-- `no_move`: remaining turns during which movement is blocked.
 - `vf_hit`: venus-flytrap hit counter state.
 - `e_levels`: constant experience thresholds per level.
 
@@ -139,6 +137,8 @@ The current owners and other module-local statics outside the main globals modul
 - Exit-request atomics in [src/startup.rs](src/startup.rs) and the rendered-level cache in [src/daemon.rs](src/daemon.rs).
 
 `CommandState` in [src/command_dispatch.rs](src/command_dispatch.rs) belongs to `Dungeon` and is passed into dispatch and direction input. It owns `again`, `firstmove`, `door_stop`, `runch`, `count`, `last_comm`, `last_dir`, `last_pick`, their `l_last_*` history, and `move_on`. Its repeat/run command fields and new-count flag replace the old `COUNTCH`, `DIRECTION`, and `NEWCOUNT` statics. `CommandValue` locks are released after each read/write, never retained across callbacks. The `Command` and `Direction` enums replace untyped command/direction bytes in gameplay state. Quit handling receives its command-versus-interrupt origin explicitly rather than using `q_comm`.
+
+`CommandState` also owns the independent `AtomicI32` counters `no_move` and `no_command`, both initially zero. Movement, trap, teleport, sleep, hunger, haste, and freezing helpers receive individual shared counter references. `no_move` blocks movement only; `no_command` suppresses dispatch, including the final recovery turn that restores the player’s `RUN` flag and announces recovery. Effects add to live counter values, including after message callbacks; teleport clears `no_move` at its existing late reset boundary. Ordinary signed arithmetic retains checked-debug and wrapping-release behavior rather than introducing saturation or always-wrapping atomic updates. Existing snapshot fields remain live signed integers with unchanged names, types, and save header, including negative values. Neither counter has separate global storage; this does not make the legacy engine concurrently independent.
 
 Run-control helpers receive `door_stop` as an individual shared atomic and `runch` as a shared `CommandValue<Direction>`, not raw pointers or a new context object. Drawing reads these values live at the original run-stop checks. Corridor turning updates the active direction before redrawing and releases its lock first; the active direction remains distinct from remembered commands and direction history. Run-prefix blind behavior and look-before-reset ordering are unchanged. The existing `door_stop: bool` and `runch: Direction` snapshot fields remain live, with unchanged names, types, and save header. Only their storage owner has changed; the former mutable-static Rust APIs are removed.
 

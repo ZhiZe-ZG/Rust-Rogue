@@ -80,7 +80,7 @@ fn master_enabled() -> bool {
 }
 
 use crate::game::globals::{
-    a_class, after, no_move, running, terse, vf_hit,
+    a_class, after, running, terse, vf_hit,
 };
 
 pub unsafe fn whatis(insist: u8, filter: ItemFilter) {
@@ -301,7 +301,7 @@ pub unsafe fn create_obj() {
         &weap_names, &ws_names);
 }
 
-pub unsafe fn teleport(random: &mut Random, see_floor: &std::sync::atomic::AtomicU8, jump: &std::sync::atomic::AtomicU8, firstmove: &std::sync::atomic::AtomicU8, door_stop: &std::sync::atomic::AtomicU8, runch: &crate::command_dispatch::CommandValue<crate::direction::Direction>, history: &crate::dungeon::LampHistory) {
+pub unsafe fn teleport(random: &mut Random, see_floor: &std::sync::atomic::AtomicU8, jump: &std::sync::atomic::AtomicU8, firstmove: &std::sync::atomic::AtomicU8, door_stop: &std::sync::atomic::AtomicU8, runch: &crate::command_dispatch::CommandValue<crate::direction::Direction>, history: &crate::dungeon::LampHistory, no_move: &std::sync::atomic::AtomicI32) {
     let mut c = DUNGEON.find_floor(None, 0, true, random).unwrap_or(IVec2::ZERO);
     let mut hero = hero();
 
@@ -324,7 +324,7 @@ pub unsafe fn teleport(random: &mut Random, see_floor: &std::sync::atomic::Atomi
         let damage = &mut monsters[(b'F' - b'A') as usize].m_stats.damage;
         damage[..dmg.len()].copy_from_slice(dmg);
     }
-    no_move = 0;
+    no_move.store(0, Ordering::Relaxed);
     DUNGEON.command_state.count.store(0, Ordering::Relaxed);
     running = false as u8;
     flush_type();

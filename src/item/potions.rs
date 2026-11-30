@@ -259,6 +259,7 @@ pub(crate) unsafe fn quaff(
     max_stats: &std::sync::RwLock<Stats>,
     door_stop: &AtomicU8,
     runch: &CommandValue<Direction>,
+    no_command: &std::sync::atomic::AtomicI32,
 ) {
     // Input/output can reenter metadata updates. Borrow an owned snapshot for
     // naming rather than the mutable potion table across those callbacks.
@@ -419,7 +420,7 @@ pub(crate) unsafe fn quaff(
         PotionType::Haste => {
             (&mut *pot_info)[PotionType::Haste.index()].oi_know = true;
             *after = false as u8;
-            if add_haste(true, random) {
+            if add_haste(true, random, no_command) {
                 msg_str("you feel yourself moving much faster");
             }
         }

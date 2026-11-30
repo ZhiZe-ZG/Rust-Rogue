@@ -83,10 +83,6 @@ pub static mut max_hit: i32 = 0;
 /// Armor class values indexed by armor kind.
 #[allow(non_upper_case_globals)]
 pub const a_class: [i32; MAXARMORS] = [8, 7, 7, 6, 5, 4, 4, 3];
-/// Number of commands suppressed by the current action.
-pub static mut no_command: i32 = 0;
-/// Number of movement steps suppressed by the current action.
-pub static mut no_move: i32 = 0;
 /// Current weapon-versus-foe hit value.
 pub static mut vf_hit: i32 = 0;
 /// Experience thresholds for each player level.

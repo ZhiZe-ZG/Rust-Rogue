@@ -255,7 +255,20 @@ pub unsafe fn fight(
     did_hit as i32
 }
 
-/// attack:
+/// Apply the ice-monster delay, after its optional first-freeze message.
+fn freeze_with_callbacks(
+    no_command: &std::sync::atomic::AtomicI32,
+    message: impl FnOnce(),
+    duration: impl FnOnce() -> i32,
+) -> bool {
+    if no_command.load(Ordering::Relaxed) == 0 {
+        message();
+    }
+    // Message callbacks may have changed the counter: add to its live value.
+    crate::command_dispatch::add_disabled_turns(no_command, duration());
+    no_command.load(Ordering::Relaxed) > BORE_LEVEL
+}
+
 /// The monster attacks the player.
 pub unsafe fn attack(
     tp: MonsterId,
@@ -268,7 +281,7 @@ pub unsafe fn attack(
     kamikaze: *mut u8,
     has_hit: *mut u8,
     max_hit: *mut i32,
-    no_command: *mut i32,
+    no_command: &std::sync::atomic::AtomicI32,
     vf_hit: *mut i32,
     purse: &std::sync::atomic::AtomicI32,
     fight_flush: &std::sync::atomic::AtomicU8,
@@ -357,15 +370,14 @@ pub unsafe fn attack(
             } else if mtype == Some(MonsterType::IceMonster) {
                 // Ice monster: freeze player
                 dungeon.player.remove_flag(MonsterFlags::RUN);
-                if *no_command == 0 {
+                let frozen_to_death = freeze_with_callbacks(no_command, || {
                     addmsg_str("you are frozen");
                     if terse == 0 {
                         addmsg_str(&format!(" by the {mname}"));
                     }
                     endmsg();
-                }
-                *no_command += random.rnd(2) + 2;
-                if *no_command > BORE_LEVEL {
+                }, || random.rnd(2) + 2);
+                if frozen_to_death {
                     death(b'h' as u8);
                     if crate::startup::exit_requested() {
                         return 0;
@@ -1121,6 +1133,31 @@ pub unsafe fn killed(
 #[cfg(test)]
 mod tests {
     use super::{parse_damage, player_has, Dungeon, MonsterFlags, MAXSTR};
+
+    #[test]
+    fn freeze_adds_after_message_callback_and_checks_live_threshold() {
+        use super::{freeze_with_callbacks, BORE_LEVEL};
+        use std::sync::atomic::{AtomicI32, Ordering};
+        let counter = AtomicI32::new(0);
+        assert!(freeze_with_callbacks(&counter, || {
+            counter.store(BORE_LEVEL - 1, Ordering::Relaxed);
+        }, || {
+            assert_eq!(counter.load(Ordering::Relaxed), BORE_LEVEL - 1);
+            2
+        }));
+        assert_eq!(counter.load(Ordering::Relaxed), BORE_LEVEL + 1);
+        counter.store(BORE_LEVEL - 3, Ordering::Relaxed);
+        assert!(!freeze_with_callbacks(&counter,
+            || panic!("already frozen must not message"), || 3));
+        assert_eq!(counter.load(Ordering::Relaxed), BORE_LEVEL);
+        assert!(freeze_with_callbacks(&counter,
+            || panic!("already frozen must not message"), || 2));
+        assert_eq!(counter.load(Ordering::Relaxed), BORE_LEVEL + 2);
+        counter.store(-4, Ordering::Relaxed);
+        assert!(!freeze_with_callbacks(&counter,
+            || panic!("nonzero signed value must not message"), || 2));
+        assert_eq!(counter.load(Ordering::Relaxed), -2);
+    }
 
     #[test]
     fn damage_specs_handle_multiple_attacks_and_nul_termination() {

@@ -127,7 +127,7 @@ fn player_has(flag: MonsterFlags, dungeon: &Dungeon) -> bool {
 /// Read a scroll from the pack and apply its effect.
 ///
 /// # Safety
-/// `scr_info` and `no_command` must remain valid throughout the call. The
+/// `scr_info` must remain valid throughout the call. The
 /// metadata slices must cover their item kinds. Raw pointers avoid retaining
 /// exclusive state borrows across helpers such as `whatis` and `call_it`.
 pub(crate) unsafe fn read_scroll(
@@ -136,7 +136,7 @@ pub(crate) unsafe fn read_scroll(
     ui: &UiState,
     scr_info: *mut [ObjInfo],
     weap_info: &[ObjInfo],
-    no_command: *mut i32,
+    no_command: &std::sync::atomic::AtomicI32,
     terse: u8,
     after: *mut u8,
     again: u8,
@@ -158,6 +158,7 @@ pub(crate) unsafe fn read_scroll(
     monsters: *const [MonsterInfo; 26],
     door_stop: &AtomicU8,
     runch: &CommandValue<Direction>,
+    no_move: &std::sync::atomic::AtomicI32,
 ) {
     // Do not hold a shared borrow of the mutable scroll table across input.
     let scr_names = (&*scr_info).to_vec();
@@ -257,7 +258,7 @@ pub(crate) unsafe fn read_scroll(
         }
         ScrollType::Sleep => {
             (&mut *scr_info)[ScrollType::Sleep.index()].oi_know = true;
-            *no_command += random.rnd(SLEEPTIME) + 4;
+            crate::command_dispatch::add_disabled_turns(no_command, random.rnd(SLEEPTIME) + 4);
             dungeon.player.remove_flag(MonsterFlags::RUN);
             msg_str("you fall asleep");
         }
@@ -378,7 +379,7 @@ pub(crate) unsafe fn read_scroll(
         }
         ScrollType::Teleport => {
             let cur_room = proom(dungeon);
-            teleport(random, dungeon.see_floor_atomic(), dungeon.jump_atomic(), &dungeon.command_state.firstmove, door_stop, runch, &dungeon.lamp_history);
+            teleport(random, dungeon.see_floor_atomic(), dungeon.jump_atomic(), &dungeon.command_state.firstmove, door_stop, runch, &dungeon.lamp_history, no_move);
             if cur_room != proom(dungeon) {
                 (&mut *scr_info)[ScrollType::Teleport.index()].oi_know = true;
             }

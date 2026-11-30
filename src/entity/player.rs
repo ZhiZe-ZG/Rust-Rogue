@@ -696,8 +696,8 @@ pub unsafe fn be_trapped(
     random: &mut Random,
     running: *mut u8,
     count: &std::sync::atomic::AtomicI32,
-    no_move: *mut i32,
-    no_command: *mut i32,
+    no_move: &std::sync::atomic::AtomicI32,
+    no_command: &std::sync::atomic::AtomicI32,
     group: &std::sync::atomic::AtomicI32,
     has_hit: *mut u8,
     weap_info: *const [ObjInfo; 10],
@@ -732,11 +732,11 @@ pub unsafe fn be_trapped(
             dungeon.new_level();
         }
         TrapType::Bear => {
-            *no_move += spread(3, random);
+            crate::command_dispatch::add_disabled_turns(no_move, spread(3, random));
         }
         TrapType::Mystery => {}
         TrapType::Sleep => {
-            *no_command += spread(5, random);
+            crate::command_dispatch::add_disabled_turns(no_command, spread(5, random));
             dungeon.player.remove_flag(MonsterFlags::RUN);
         }
         TrapType::Arrow => {
@@ -778,7 +778,7 @@ pub unsafe fn be_trapped(
             }
         }
         TrapType::Teleport => {
-            teleport(random, see_floor, jump, firstmove, door_stop, runch, history);
+            teleport(random, see_floor, jump, firstmove, door_stop, runch, history, no_move);
         }
         TrapType::Dart => {
             let stats = dungeon.player.stats();
@@ -930,7 +930,7 @@ pub unsafe fn do_move(
     dungeon: &Dungeon,
     random: &mut Random,
     firstmove: &std::sync::atomic::AtomicU8,
-    no_move: *mut i32,
+    no_move: &std::sync::atomic::AtomicI32,
     after: *mut u8,
     running: *mut u8,
     to_death: *mut u8,
@@ -938,7 +938,7 @@ pub unsafe fn do_move(
     runch: &crate::command_dispatch::CommandValue<crate::direction::Direction>,
     oldpos: &crate::dungeon::LampHistory,
     count: &std::sync::atomic::AtomicI32,
-    no_command: *mut i32,
+    no_command: &std::sync::atomic::AtomicI32,
     group: &std::sync::atomic::AtomicI32,
     has_hit: *mut u8,
     weap_info: *const [ObjInfo; 10],
@@ -963,8 +963,8 @@ pub unsafe fn do_move(
     let fl: u8;
 
     firstmove.store(0, Ordering::Relaxed);
-    if *no_move != 0 {
-        *no_move -= 1;
+    if no_move.load(Ordering::Relaxed) != 0 {
+        no_move.store(no_move.load(Ordering::Relaxed) - 1, Ordering::Relaxed);
         msg_str("you are still stuck in the bear trap");
         return None;
     }
@@ -1218,34 +1218,89 @@ mod tests {
         let mut random = crate::rnd::RNG.lock().unwrap();
         let firstmove = &dungeon.command_state.firstmove;
         firstmove.store(1, Ordering::Relaxed);
-        let mut no_move = 0;
-        let mut after = 1;
+        let no_move = std::sync::atomic::AtomicI32::new(0);
+        let mut after;
         let mut running = 0;
         let mut to_death = 0;
         let passgo = AtomicU8::new(0);
         let runch = &dungeon.command_state.runch;
         let oldpos = dungeon.player.pos();
-        let mut no_command = 0;
+        let no_command = std::sync::atomic::AtomicI32::new(0);
         let mut has_hit = 0;
         let mut kamikaze = 0;
         let mut vf_hit = 0;
         let fight_flush = AtomicU8::new(0);
         let terse = 0;
-        unsafe {
-            let result = do_move(-100, -100, &dungeon, &mut random,
-                firstmove, &raw mut no_move, &raw mut after,
-                &raw mut running, &raw mut to_death, &passgo,
-                runch, &dungeon.lamp_history, &dungeon.command_state.count,
-                &raw mut no_command, &dungeon.group, &raw mut has_hit,
-                &raw const crate::game::globals::weap_info, &terse,
-                &dungeon.player.max_stats, &dungeon.player.quiet,
-                &raw mut kamikaze, &raw mut vf_hit, &fight_flush,
-                &raw mut crate::game::globals::monsters, &crate::game::globals::e_levels, dungeon.jump_atomic(), dungeon.see_floor_atomic(), &dungeon.command_state.door_stop);
-            assert_eq!(result, None);
+        for initial in [0, 2, 1, -1] {
+            no_move.store(initial, Ordering::Relaxed);
+            no_command.store(7, Ordering::Relaxed);
+            firstmove.store(1, Ordering::Relaxed);
+            after = 1;
+            unsafe {
+                let result = do_move(-100, -100, &dungeon, &mut random,
+                    firstmove, &no_move, &raw mut after,
+                    &raw mut running, &raw mut to_death, &passgo,
+                    runch, &dungeon.lamp_history, &dungeon.command_state.count,
+                    &no_command, &dungeon.group, &raw mut has_hit,
+                    &raw const crate::game::globals::weap_info, &terse,
+                    &dungeon.player.max_stats, &dungeon.player.quiet,
+                    &raw mut kamikaze, &raw mut vf_hit, &fight_flush,
+                    &raw mut crate::game::globals::monsters, &crate::game::globals::e_levels, dungeon.jump_atomic(), dungeon.see_floor_atomic(), &dungeon.command_state.door_stop);
+                assert_eq!(result, None);
+            }
+            assert_eq!(after, if initial == 0 { 0 } else { 1 });
+            assert_eq!(no_move.load(Ordering::Relaxed), if initial == 0 { 0 } else { initial - 1 });
+            assert_eq!(no_command.load(Ordering::Relaxed), 7);
+            assert_eq!(firstmove.load(Ordering::Relaxed), 0);
+            assert_eq!(dungeon.player.pos(), oldpos);
         }
-        assert_eq!(after, 0);
-        assert_eq!(firstmove.load(Ordering::Relaxed), 0);
-        assert_eq!(dungeon.player.pos(), oldpos);
+    }
+
+    #[test]
+    fn bear_and_sleep_traps_add_to_supplied_counters_and_preserve_rng_sequence() {
+        let dungeon = Dungeon::empty();
+        let other = Dungeon::empty();
+        let no_move = &other.command_state.no_move;
+        let no_command = &other.command_state.no_command;
+        no_move.store(10, Ordering::Relaxed);
+        no_command.store(20, Ordering::Relaxed);
+        let pos = IVec2::new(5, 5);
+        let mut random = crate::rnd::RNG.lock().unwrap();
+        let mut running = 1;
+        let mut has_hit = 0;
+        let to_death = 0;
+        let terse = 0;
+        for (trap, base) in [(TrapType::Bear, 3), (TrapType::Sleep, 5)] {
+            dungeon.with_level_mut(|level| level.map.set(pos, crate::tile::Tile::Trap(trap)));
+            dungeon.player.add_flag(MonsterFlags::RUN);
+            dungeon.command_state.count.store(8, Ordering::Relaxed);
+            random.set_seed(42);
+            let expected = unsafe { spread(base, &mut random) };
+            let expected_next = random.rnd(10000);
+            random.set_seed(42);
+            unsafe {
+                assert_eq!(be_trapped(pos, &dungeon, &mut random, &mut running,
+                    &dungeon.command_state.count, no_move, no_command, &dungeon.group,
+                    &mut has_hit, &raw const crate::game::globals::weap_info,
+                    &to_death, &terse, &dungeon.player.max_stats,
+                    dungeon.see_floor_atomic(), dungeon.jump_atomic(),
+                    &dungeon.command_state.firstmove, &dungeon.command_state.door_stop,
+                    &dungeon.command_state.runch, &dungeon.lamp_history), trap);
+            }
+            assert_eq!(random.rnd(10000), expected_next);
+            assert_eq!(running, 0);
+            assert_eq!(dungeon.command_state.count.load(Ordering::Relaxed), 0);
+            if trap == TrapType::Bear {
+                assert_eq!(no_move.load(Ordering::Relaxed), 10 + expected);
+                assert_eq!(no_command.load(Ordering::Relaxed), 20);
+                assert!(dungeon.player.has_flag(MonsterFlags::RUN));
+            } else {
+                assert_eq!(no_command.load(Ordering::Relaxed), 20 + expected);
+                assert!(!dungeon.player.has_flag(MonsterFlags::RUN));
+            }
+            assert_eq!(dungeon.command_state.no_move.load(Ordering::Relaxed), 0);
+            assert_eq!(dungeon.command_state.no_command.load(Ordering::Relaxed), 0);
+        }
     }
 
     #[test]

@@ -70,13 +70,17 @@ impl<T: Copy> CommandValue<T> {
     }
 }
 
-/// Dungeon-owned command history and transient repeat state.
+/// Dungeon-owned command history, transient repeat state, and action delays.
 pub struct CommandState {
     pub firstmove: AtomicU8,
     pub door_stop: AtomicU8,
     pub runch: CommandValue<Direction>,
     pub again: AtomicU8,
     pub count: AtomicI32,
+    /// Movement-only delay; other commands remain available.
+    pub no_move: AtomicI32,
+    /// Dispatch delay; even the recovery turn does not read input.
+    pub no_command: AtomicI32,
     pub move_on: CommandValue<bool>,
     pub last_comm: CommandValue<Command>,
     pub last_dir: CommandValue<Direction>,
@@ -97,6 +101,8 @@ impl CommandState {
             runch: CommandValue::new(Direction::None),
             again: AtomicU8::new(0),
             count: AtomicI32::new(0),
+            no_move: AtomicI32::new(0),
+            no_command: AtomicI32::new(0),
             move_on: CommandValue::new(false),
             last_comm: CommandValue::new(Command::UnknownKey),
             last_dir: CommandValue::new(Direction::None),
@@ -162,9 +168,9 @@ fn begin_run_prefix(firstmove: &AtomicU8, stop_at_door: &AtomicU8, blind: bool) 
 
 use crate::game::globals::{
     e_levels,
-    monsters, no_move, vf_hit,
+    monsters, vf_hit,
     after, has_hit,
-    kamikaze, max_hit, no_command,
+    kamikaze, max_hit,
     running, terse, to_death,
 };
 
@@ -194,7 +200,7 @@ fn cstr_at(s: &str) -> String {
 /// Process the user commands.
 ///
 /// Uses globals: player, has_hit, running,
-/// purse, hero, jump, after, no_command,
+/// purse, hero, jump, after,
 /// to_death, lvl_obj,
 /// terse, mlist (via moat), max_hit, mp/t_flags (via to_death),
 /// release, amulet, level, seenstairs,
@@ -314,10 +320,10 @@ pub(crate) unsafe fn do_command(command_state: &CommandState) {
                         let movement_delta = direction.delta();
                         pickup = do_move(
                             movement_delta.y, movement_delta.x, &DUNGEON,
-                            &mut RNG.lock().unwrap(), &command_state.firstmove, &raw mut no_move,
+                            &mut RNG.lock().unwrap(), &command_state.firstmove, &command_state.no_move,
                             &raw mut after, &raw mut running, &raw mut to_death,
                             DUNGEON.passgo_atomic(), &command_state.runch, &DUNGEON.lamp_history,
-                            &command_state.count, &raw mut no_command,
+                            &command_state.count, &command_state.no_command,
                             &DUNGEON.group, &raw mut has_hit, &raw const weap_info,
                             &terse, &DUNGEON.player.max_stats, &DUNGEON.player.quiet,
                             &raw mut kamikaze, &raw mut vf_hit, DUNGEON.fight_flush_atomic(),
@@ -421,7 +427,7 @@ pub(crate) unsafe fn do_command(command_state: &CommandState) {
                             &crate::ui::terminal::UI.msg_esc, &DUNGEON.player.pack_used,
                             true, &arm_names, &ring_names, &scr_names,
                             &weap_names, &ws_names, &DUNGEON.player.max_stats,
-                            &command_state.door_stop, &command_state.runch);
+                            &command_state.door_stop, &command_state.runch, &command_state.no_command);
                     }
                     Command::Quit => {
                         after = false as u8;
@@ -449,13 +455,13 @@ pub(crate) unsafe fn do_command(command_state: &CommandState) {
                         &DUNGEON.player.max_stats),
                     Command::ReadScroll => read_scroll(&mut RNG.lock().unwrap(), &DUNGEON,
                         &crate::ui::terminal::UI, &raw mut scr_info as *mut [_],
-                        &weap_names, &raw mut no_command, terse, &raw mut after,
+                        &weap_names, &command_state.no_command, terse, &raw mut after,
                         command_state.again.load(Ordering::Relaxed), &DUNGEON.player.inpack, command_state.l_last_comm.get(), command_state.l_last_dir.get(), command_state.l_last_pick.get(),
                         &command_state.last_comm, &command_state.last_dir, &command_state.last_pick,
                         &crate::ui::terminal::UI.mpos, &crate::ui::terminal::UI.msg_esc,
                         &DUNGEON.player.pack_used, true, &arm_names, &pot_names,
                         &ring_names, &ws_names, &raw const monsters,
-                        &command_state.door_stop, &command_state.runch),
+                        &command_state.door_stop, &command_state.runch, &command_state.no_move),
                     Command::Eat => eat(),
                     Command::Wield => wield(&mut RNG.lock().unwrap(), &DUNGEON, terse,
                         &raw mut after, command_state.again.load(Ordering::Relaxed), command_state.l_last_comm.get(), command_state.l_last_dir.get(), command_state.l_last_pick.get(),
@@ -666,7 +672,7 @@ pub(crate) unsafe fn do_command(command_state: &CommandState) {
                                     DUNGEON.new_level();
                                 }
                                 Command::WizardMap => show_map(),
-                                Command::WizardTeleport => teleport(&mut RNG.lock().unwrap(), DUNGEON.see_floor_atomic(), DUNGEON.jump_atomic(), &command_state.firstmove, &command_state.door_stop, &command_state.runch, &DUNGEON.lamp_history),
+                                Command::WizardTeleport => teleport(&mut RNG.lock().unwrap(), DUNGEON.see_floor_atomic(), DUNGEON.jump_atomic(), &command_state.firstmove, &command_state.door_stop, &command_state.runch, &DUNGEON.lamp_history, &command_state.no_move),
                                 Command::WizardFood => {
                                     msg_str(&format!("food left: {}", DUNGEON.player.food_left.load(Ordering::Relaxed)));
                                 }
@@ -774,15 +780,15 @@ pub(crate) unsafe fn do_command(command_state: &CommandState) {
 /// Read the next command, consume any repeat-count prefix, and report whether
 /// the command should be dispatched this turn (cooldown turns dispatch nothing).
 unsafe fn read_command(command_state: &CommandState) -> (Command, bool) {
-    if no_command != 0 {
-        no_command -= 1;
-        if no_command == 0 {
+    dispatch_after_cooldown(&command_state.no_command,
+        || {
             DUNGEON.player.add_flag(MonsterFlags::RUN);
             msg_str("you can move again");
-        }
-        return (Command::Rest, false);
-    }
+        },
+        || read_ready_command(command_state))
+}
 
+unsafe fn read_ready_command(command_state: &CommandState) -> (Command, bool) {
     let fresh_input = running == 0 && to_death == 0
         && command_state.count.load(Ordering::Relaxed) == 0;
     let mut command = command_state.next_command(running != 0 || to_death != 0, command_state.runch.get(), || {
@@ -808,6 +814,29 @@ unsafe fn read_command(command_state: &CommandState) -> (Command, bool) {
     }
 
     (command, true)
+}
+
+/// Ordinary signed arithmetic retains checked-debug / wrapping-release behavior.
+/// No callbacks or locks span this update; it is not a concurrent transaction.
+pub(crate) fn add_disabled_turns(counter: &AtomicI32, turns: i32) {
+    counter.store(counter.load(Ordering::Relaxed) + turns, Ordering::Relaxed);
+}
+
+fn dispatch_after_cooldown(
+    counter: &AtomicI32,
+    recover: impl FnOnce(),
+    ready: impl FnOnce() -> (Command, bool),
+) -> (Command, bool) {
+    if counter.load(Ordering::Relaxed) != 0 {
+        counter.store(counter.load(Ordering::Relaxed) - 1, Ordering::Relaxed);
+        if counter.load(Ordering::Relaxed) == 0 {
+            recover();
+        }
+        // Recovery still consumes this turn, even if its callback changes state.
+        (Command::Rest, false)
+    } else {
+        ready()
+    }
 }
 
 fn initial_move_budget(haste: bool) -> i32 {
@@ -882,6 +911,8 @@ mod command_loop_tests {
             assert_eq!(state.runch.get(), Direction::None);
             assert_eq!(state.again.load(Ordering::Relaxed), 0);
             assert_eq!(state.count.load(Ordering::Relaxed), 0);
+            assert_eq!(state.no_move.load(Ordering::Relaxed), 0);
+            assert_eq!(state.no_command.load(Ordering::Relaxed), 0);
             assert!(!state.move_on.get());
             assert_eq!(state.last_comm.get(), Command::UnknownKey);
             assert_eq!(state.last_dir.get(), Direction::None);
@@ -892,6 +923,103 @@ mod command_loop_tests {
             assert_eq!(state.repeat_command.get(), Command::UnknownKey);
             assert_eq!(state.run_command.get(), Command::UnknownKey);
             assert!(!state.new_count.get());
+        }
+    }
+
+    #[test]
+    fn action_disable_counters_are_independent_and_additive() {
+        use super::add_disabled_turns;
+        let first = CommandState::new();
+        let second = CommandState::default();
+        let shared = &first.no_command;
+        add_disabled_turns(shared, 3);
+        add_disabled_turns(shared, 5);
+        add_disabled_turns(shared, 0);
+        add_disabled_turns(&first.no_move, 2);
+        assert_eq!(first.no_command.load(Ordering::Relaxed), 8);
+        assert_eq!(first.no_move.load(Ordering::Relaxed), 2);
+        assert_eq!(second.no_command.load(Ordering::Relaxed), 0);
+        assert_eq!(second.no_move.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn cooldown_skips_input_including_recovery_and_keeps_callback_updates() {
+        use super::dispatch_after_cooldown;
+        let state = CommandState::new();
+        state.no_command.store(2, Ordering::Relaxed);
+        state.no_move.store(9, Ordering::Relaxed);
+        assert_eq!(dispatch_after_cooldown(&state.no_command,
+            || panic!("recovered too soon"), || panic!("cooldown read input")),
+            (Command::Rest, false));
+        assert_eq!(state.no_command.load(Ordering::Relaxed), 1);
+        assert_eq!(dispatch_after_cooldown(&state.no_command, || {
+            assert_eq!(state.no_command.load(Ordering::Relaxed), 0);
+            state.no_command.store(4, Ordering::Relaxed);
+        }, || panic!("recovery turn read input")), (Command::Rest, false));
+        assert_eq!(state.no_command.load(Ordering::Relaxed), 4);
+        assert_eq!(state.no_move.load(Ordering::Relaxed), 9);
+        state.no_command.store(0, Ordering::Relaxed);
+        assert_eq!(dispatch_after_cooldown(&state.no_command,
+            || panic!("zero must not recover"), || (Command::Inventory, true)),
+            (Command::Inventory, true));
+        state.no_command.store(-1, Ordering::Relaxed);
+        assert_eq!(dispatch_after_cooldown(&state.no_command,
+            || panic!("negative must not recover"), || panic!("negative cooldown read input")),
+            (Command::Rest, false));
+        assert_eq!(state.no_command.load(Ordering::Relaxed), -2);
+    }
+
+    #[test]
+    fn read_command_recovers_run_flag_but_never_dispatches_cooldown_turns() {
+        use super::{read_command, MonsterFlags, DUNGEON};
+        let state = CommandState::new();
+        let original_flags = DUNGEON.player.flags();
+        let original_disabled = DUNGEON.command_state.no_command.load(Ordering::Relaxed);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            DUNGEON.player.remove_flag(MonsterFlags::RUN);
+            DUNGEON.command_state.no_command.store(27, Ordering::Relaxed);
+            state.no_command.store(2, Ordering::Relaxed);
+            assert_eq!(read_command(&state), (Command::Rest, false));
+            assert_eq!(state.no_command.load(Ordering::Relaxed), 1);
+            assert!(!DUNGEON.player.has_flag(MonsterFlags::RUN));
+            assert_eq!(read_command(&state), (Command::Rest, false));
+            assert_eq!(state.no_command.load(Ordering::Relaxed), 0);
+            assert!(DUNGEON.player.has_flag(MonsterFlags::RUN));
+            assert_eq!(DUNGEON.command_state.no_command.load(Ordering::Relaxed), 27);
+        }));
+        DUNGEON.player.with_monster_mut(|hero| hero.t_flags = original_flags);
+        DUNGEON.command_state.no_command.store(original_disabled, Ordering::Relaxed);
+        if let Err(error) = result {
+            std::panic::resume_unwind(error);
+        }
+    }
+
+    #[test]
+    fn counter_arithmetic_retains_profile_overflow_behavior() {
+        use super::{add_disabled_turns, dispatch_after_cooldown};
+        let state = CommandState::new();
+        state.no_command.store(i32::MAX, Ordering::Relaxed);
+        let addition = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            add_disabled_turns(&state.no_command, 1);
+        }));
+        if cfg!(debug_assertions) {
+            assert!(addition.is_err());
+            assert_eq!(state.no_command.load(Ordering::Relaxed), i32::MAX);
+        } else {
+            assert!(addition.is_ok());
+            assert_eq!(state.no_command.load(Ordering::Relaxed), i32::MIN);
+        }
+        state.no_command.store(i32::MIN, Ordering::Relaxed);
+        let subtraction = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            dispatch_after_cooldown(&state.no_command,
+                || panic!("must not recover"), || panic!("must not read"));
+        }));
+        if cfg!(debug_assertions) {
+            assert!(subtraction.is_err());
+            assert_eq!(state.no_command.load(Ordering::Relaxed), i32::MIN);
+        } else {
+            assert!(subtraction.is_ok());
+            assert_eq!(state.no_command.load(Ordering::Relaxed), i32::MAX);
         }
     }
 

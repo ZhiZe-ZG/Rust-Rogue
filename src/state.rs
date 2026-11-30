@@ -526,8 +526,8 @@ unsafe fn build_snapshot() -> GameSnapshot {
         new_count: DUNGEON.command_state.new_count.get(),
         food_left: DUNGEON.player.food_left.load(std::sync::atomic::Ordering::Relaxed),
         lastscore: -1,
-        no_command,
-        no_move,
+        no_command: DUNGEON.command_state.no_command.load(Ordering::Relaxed),
+        no_move: DUNGEON.command_state.no_move.load(Ordering::Relaxed),
         purse: DUNGEON.player.purse.load(std::sync::atomic::Ordering::Relaxed),
         quiet: DUNGEON.player.quiet.load(std::sync::atomic::Ordering::Relaxed),
         vf_hit,
@@ -708,8 +708,8 @@ unsafe fn apply_snapshot(s: GameSnapshot) {
         DUNGEON.command_state.count.store(0, Ordering::Relaxed);
     }
     DUNGEON.player.food_left.store(s.food_left, std::sync::atomic::Ordering::Relaxed);
-    no_command = s.no_command;
-    no_move = s.no_move;
+    DUNGEON.command_state.no_command.store(s.no_command, Ordering::Relaxed);
+    DUNGEON.command_state.no_move.store(s.no_move, Ordering::Relaxed);
     DUNGEON.player.purse.store(s.purse, std::sync::atomic::Ordering::Relaxed);
     DUNGEON.player.quiet.store(s.quiet, std::sync::atomic::Ordering::Relaxed);
     vf_hit = s.vf_hit;
@@ -863,6 +863,37 @@ unsafe fn apply_snapshot(s: GameSnapshot) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn action_disable_snapshot_round_trips_exact_signed_values() {
+        use super::*;
+        unsafe {
+            let original = build_snapshot();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                for (no_move, no_command) in [(0, 0), (2, 7), (-1, -9),
+                    (i32::MIN, i32::MAX), (i32::MAX, i32::MIN)] {
+                    DUNGEON.command_state.no_move.store(no_move, Ordering::Relaxed);
+                    DUNGEON.command_state.no_command.store(no_command, Ordering::Relaxed);
+                    let saved = build_snapshot();
+                    assert_eq!((saved.no_move, saved.no_command), (no_move, no_command));
+                    let text = ron::ser::to_string(&saved).unwrap();
+                    assert!(text.contains(&format!("no_move:{no_move}")));
+                    assert!(text.contains(&format!("no_command:{no_command}")));
+                    DUNGEON.command_state.no_move.store(123, Ordering::Relaxed);
+                    DUNGEON.command_state.no_command.store(456, Ordering::Relaxed);
+                    apply_snapshot(ron::de::from_str(&text).unwrap());
+                    assert_eq!(DUNGEON.command_state.no_move.load(Ordering::Relaxed), no_move);
+                    assert_eq!(DUNGEON.command_state.no_command.load(Ordering::Relaxed), no_command);
+                    let restored = build_snapshot();
+                    assert_eq!((restored.no_move, restored.no_command), (no_move, no_command));
+                }
+            }));
+            apply_snapshot(original);
+            if let Err(error) = result {
+                std::panic::resume_unwind(error);
+            }
+        }
+    }
+
     #[test]
     fn owned_run_control_preserves_live_snapshot_fields_and_direction_tokens() {
         use super::*;

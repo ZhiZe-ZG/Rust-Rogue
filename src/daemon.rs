@@ -78,7 +78,7 @@ impl Daemon {
         match self {
             Daemon::Rollwand => crate::daemons::rollwand(random),
             Daemon::Doctor => crate::daemons::doctor(random),
-            Daemon::Stomach => crate::daemons::stomach(random),
+            Daemon::Stomach => crate::daemons::stomach(random, &crate::dungeon::DUNGEON.command_state.no_command),
             Daemon::Runners => crate::entity::chase::runners(
                 random,
                 &crate::dungeon::DUNGEON,
@@ -89,7 +89,7 @@ impl Daemon {
                 &raw mut globals::kamikaze,
                 &raw mut globals::has_hit,
                 &raw mut globals::max_hit,
-                &raw mut globals::no_command,
+                &crate::dungeon::DUNGEON.command_state.no_command,
                 &raw mut globals::vf_hit,
                 &crate::dungeon::DUNGEON.player.purse,
                 crate::dungeon::DUNGEON.fight_flush_atomic(),
@@ -121,7 +121,7 @@ impl Daemon {
             }
             Daemon::ComeDown => crate::daemons::come_down(),
             Daemon::Land => crate::daemons::land(),
-            Daemon::RingEffects => crate::daemons::ring_effects(random),
+            Daemon::RingEffects => crate::daemons::ring_effects(random, &crate::dungeon::DUNGEON.command_state.no_move),
         }
     }
 
