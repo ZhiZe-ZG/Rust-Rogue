@@ -61,31 +61,19 @@ pub const ALLSCORE: u8 = 1;
 pub static mut after: u8 = 0;
 /// Stops automatic movement at the next door.
 pub static mut door_stop: u8 = 0;
-/// Flushes pending input during combat.
-pub static mut fight_flush: u8 = 0;
-/// Whether the current command is the first move.
-pub static mut firstmove: u8 = 0;
 /// Whether the player has hit during the current action.
 pub static mut has_hit: u8 = 0;
-/// Requests a jump during movement.
-pub static mut jump: u8 = 0;
 /// Enables the kamikaze combat behavior.
 pub static mut kamikaze: u8 = 0;
-/// Allows passage through a staircase.
-pub static mut passgo: u8 = 0;
 /// Whether the game loop is active.
 pub static mut playing: u8 = 1;
 /// Whether the player is currently running.
 pub static mut running: u8 = 0;
-/// Whether floor contents should be visible.
-pub static mut see_floor: u8 = 1;
 /// Message output is always verbose; this flag is not configurable at runtime.
 #[allow(non_upper_case_globals)]
 pub const terse: u8 = 0;
 /// Whether the player is dead or dying.
 pub static mut to_death: u8 = 0;
-/// Whether the tombstone should be displayed on death.
-pub static mut tombstone: u8 = 1;
 /// Whether master-mode features are available.
 #[allow(non_upper_case_globals)]
 pub const master_mode_enabled: u8 = 1;
@@ -115,11 +103,6 @@ pub const e_levels: [i32; 21] = [
     10, 20, 40, 80, 160, 320, 640, 1300, 2600, 5200, 13000, 26000, 50000, 100000, 200000, 400000,
     800000, 2000000, 4000000, 8000000, 0,
 ];
-/// Previous player position.
-pub static mut oldpos: IVec2 = IVec2 { x: 0, y: 0 };
-
-/// Previous room containing the player.
-pub static mut oldrp: Option<usize> = None;
 
 // ─── Cross-module game state, gathered here as the single owner ──────────────
 //

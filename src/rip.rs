@@ -33,7 +33,6 @@ pub const RIP_ART: &[&str] = &[
 ];
 
 use crate::dungeon::DUNGEON;
-use crate::game::globals::tombstone;
 
 #[inline]
 fn vowelstr(s: &str) -> &'static str {
@@ -235,12 +234,23 @@ pub unsafe fn score(amount: i32, flags: i32, monst: u8) {
 }
 
 pub unsafe fn death(monst: u8) {
-    let mut killer = killname(monst, false);
+    let killer = killname(monst, false);
+    let show_tombstone = DUNGEON.tombstone();
     let penalty = DUNGEON.player.purse.load(Ordering::Relaxed) / 10;
     DUNGEON.player.purse.fetch_sub(penalty, Ordering::Relaxed);
     crate::ui::terminal::UI.clear();
 
-    if tombstone == 0 {
+    render_death(monst, &killer, show_tombstone);
+    output::refresh();
+    score(DUNGEON.player.purse.load(Ordering::Relaxed), if DUNGEON.has_amulet() { 3 } else { 0 }, monst);
+    print!("[Press return to continue]");
+    let _ = std::io::stdout().flush();
+    wait_for('\n');
+    crate::startup::request_exit(0);
+}
+
+unsafe fn render_death(monst: u8, killer: &str, show_tombstone: bool) {
+    if !show_tombstone {
         // Legacy C path: print a compact death message when tombstones are disabled.
         crate::ui::terminal::UI.write_text_at(IVec2::new(0, 23), "Killed by ");
         if monst != b's' as u8 && monst != b'h' as u8 {
@@ -316,12 +326,6 @@ pub unsafe fn death(monst: u8) {
         crate::ui::terminal::UI.write_text_at(IVec2::new(26, 18), &year_text);
     }
 
-    output::refresh();
-    score(DUNGEON.player.purse.load(Ordering::Relaxed), if DUNGEON.has_amulet() { 3 } else { 0 }, monst);
-    print!("[Press return to continue]");
-    let _ = std::io::stdout().flush();
-    wait_for('\n');
-    crate::startup::request_exit(0);
 }
 
 pub unsafe fn total_winner() {
@@ -418,6 +422,23 @@ fn scal_name(buf: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn death_render_helper_selects_compact_or_tombstone_without_reading_option() {
+        let old_flag = DUNGEON.tombstone();
+        DUNGEON.set_tombstone(true);
+        crate::ui::terminal::UI.clear();
+        unsafe { render_death(b's', "starvation", false); }
+        assert_eq!(crate::draw::screen_glyph_at(IVec2::new(0, 23)), 'K');
+        DUNGEON.set_tombstone(false);
+        crate::ui::terminal::UI.clear();
+        unsafe { render_death(b's', "starvation", true); }
+        assert_eq!(crate::draw::screen_glyph_at(IVec2::new(0, 23)), ' ');
+        // Centered killer text is part of the graphic path, not the compact path.
+        assert_eq!(crate::draw::screen_glyph_at(IVec2::new(unsafe { center_string("starvation") } as i32, 17)), 's');
+        DUNGEON.set_tombstone(old_flag);
+        crate::ui::terminal::UI.clear();
+    }
 
     #[test]
     fn center_keeps_text_centered() {

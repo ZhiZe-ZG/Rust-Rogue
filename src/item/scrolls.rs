@@ -374,7 +374,7 @@ pub(crate) unsafe fn read_scroll(
         }
         ScrollType::Teleport => {
             let cur_room = proom(dungeon);
-            teleport(random);
+            teleport(random, dungeon.see_floor_atomic(), dungeon.jump_atomic(), &dungeon.command_state.firstmove, &dungeon.lamp_history);
             if cur_room != proom(dungeon) {
                 (&mut *scr_info)[ScrollType::Teleport.index()].oi_know = true;
             }
@@ -440,7 +440,7 @@ pub(crate) unsafe fn read_scroll(
     }
 
     let _ = orig_obj;
-    look(true as u8, random);
+    look(true as u8, random, dungeon.see_floor_atomic(), dungeon.jump_atomic(), &dungeon.command_state.firstmove, &dungeon.lamp_history);
     // The naming prompt may reenter the table. Give it a local value and
     // preserve any knowledge or guess installed during that prompt.
     let mut info = (&*scr_info)[o_which as usize].clone();

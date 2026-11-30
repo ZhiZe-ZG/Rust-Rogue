@@ -174,7 +174,7 @@ pub unsafe fn do_zap(
     to_death: *mut u8,
     kamikaze: *mut u8,
     vf_hit: *mut i32,
-    fight_flush: *const u8,
+    fight_flush: &std::sync::atomic::AtomicU8,
     monsters: *mut [MonsterInfo; 26],
     e_levels: *const [i32; 21],
 ) {
@@ -334,7 +334,7 @@ pub unsafe fn fire_bolt(
     to_death: *mut u8,
     kamikaze: *mut u8,
     vf_hit: *mut i32,
-    fight_flush: *const u8,
+    fight_flush: &std::sync::atomic::AtomicU8,
     monsters: *mut [MonsterInfo; 26],
     weap_info: *const [ObjInfo; 10],
     e_levels: *const [i32; 21],
@@ -391,7 +391,7 @@ mod tests {
         let _: unsafe fn(
             IVec2, IVec2, &str, &mut Random, &Dungeon,
             &std::sync::atomic::AtomicI32, &std::sync::atomic::AtomicI32,
-            *mut u8, *mut u8, *mut u8, *mut i32, *const u8,
+            *mut u8, *mut u8, *mut u8, *mut i32, &std::sync::atomic::AtomicU8,
             *mut [MonsterInfo; 26], *const [ObjInfo; 10], *const [i32; 21],
         ) = fire_bolt;
     }

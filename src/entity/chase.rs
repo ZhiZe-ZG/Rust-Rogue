@@ -15,6 +15,7 @@
 //! across gameplay helpers or callbacks.
 
 use crate::config::GameConfig;
+use std::sync::atomic::Ordering;
 use crate::entity::fight::attack;
 use crate::entity::monsters::MonsterType;
 use crate::entity::player::{cell_glyph, DestRef, MonsterFlags, Stats, Thing};
@@ -216,7 +217,7 @@ pub unsafe fn runners(
     no_command: *mut i32,
     vf_hit: *mut i32,
     purse: &std::sync::atomic::AtomicI32,
-    fight_flush: *const u8,
+    fight_flush: &std::sync::atomic::AtomicU8,
     e_levels: *const [i32; 21],
     monsters: *mut [MonsterInfo; 26],
     inpack: &std::sync::atomic::AtomicI32,
@@ -229,7 +230,7 @@ pub unsafe fn runners(
     scr_info: *const [ObjInfo; 18],
     weap_info: *const [ObjInfo; 10],
     ws_info: *const [ObjInfo; 14],
-    see_floor: *const u8,
+    see_floor: &std::sync::atomic::AtomicU8,
     room_gold: *const [IVec2; GameConfig::MAX_ROOMS],
     max_stats: &std::sync::RwLock<Stats>,
 ) {
@@ -289,7 +290,7 @@ pub unsafe fn move_monst(
     no_command: *mut i32,
     vf_hit: *mut i32,
     purse: &std::sync::atomic::AtomicI32,
-    fight_flush: *const u8,
+    fight_flush: &std::sync::atomic::AtomicU8,
     e_levels: *const [i32; 21],
     monsters: *mut [MonsterInfo; 26],
     inpack: &std::sync::atomic::AtomicI32,
@@ -302,7 +303,7 @@ pub unsafe fn move_monst(
     scr_info: *const [ObjInfo; 18],
     weap_info: *const [ObjInfo; 10],
     ws_info: *const [ObjInfo; 14],
-    see_floor: *const u8,
+    see_floor: &std::sync::atomic::AtomicU8,
     room_gold: *const [IVec2; GameConfig::MAX_ROOMS],
     max_stats: &std::sync::RwLock<Stats>,
 ) -> i32 {
@@ -348,7 +349,7 @@ pub unsafe fn relocate(
     new_loc: IVec2,
     random: &mut Random,
     dungeon: &Dungeon,
-    see_floor: *const u8,
+    see_floor: &std::sync::atomic::AtomicU8,
     monsters: *const [MonsterInfo; 26],
 ) {
     let Some(mut m) = Mon::get(id, dungeon) else {
@@ -396,7 +397,7 @@ pub unsafe fn do_chase(
     no_command: *mut i32,
     vf_hit: *mut i32,
     purse: &std::sync::atomic::AtomicI32,
-    fight_flush: *const u8,
+    fight_flush: &std::sync::atomic::AtomicU8,
     e_levels: *const [i32; 21],
     monsters: *mut [MonsterInfo; 26],
     inpack: &std::sync::atomic::AtomicI32,
@@ -409,7 +410,7 @@ pub unsafe fn do_chase(
     scr_info: *const [ObjInfo; 18],
     weap_info: *const [ObjInfo; 10],
     ws_info: *const [ObjInfo; 14],
-    see_floor: *const u8,
+    see_floor: &std::sync::atomic::AtomicU8,
     room_gold: *const [IVec2; GameConfig::MAX_ROOMS],
     max_stats: &std::sync::RwLock<Stats>,
 ) -> i32 {
@@ -548,8 +549,8 @@ pub unsafe fn do_chase(
 /// set_oldch:
 /// Set the oldch character for the monster
 ///
-/// Uses globals: player, hero, see_floor, places (via chat).
-pub unsafe fn set_oldch(id: MonsterId, cp: IVec2, dungeon: &Dungeon, see_floor: *const u8) {
+/// Receives live floor visibility separately from the dungeon model.
+pub unsafe fn set_oldch(id: MonsterId, cp: IVec2, dungeon: &Dungeon, see_floor: &std::sync::atomic::AtomicU8) {
     let Some(m) = Mon::get(id, dungeon) else {
         return;
     };
@@ -562,7 +563,7 @@ pub unsafe fn set_oldch(id: MonsterId, cp: IVec2, dungeon: &Dungeon, see_floor: 
     if !player_has(MonsterFlags::BLIND, dungeon) {
         if (sch == FLOOR as u8 || newch == FLOOR as u8) && dungeon.with_level(|level| level.room_dark(m.room)) {
             newch = b' ';
-        } else if dist(cp.y, cp.x, hero_pos(dungeon).y, hero_pos(dungeon).x) <= LAMPDIST && *see_floor != 0 {
+        } else if dist(cp.y, cp.x, hero_pos(dungeon).y, hero_pos(dungeon).x) <= LAMPDIST && see_floor.load(Ordering::Relaxed) != 0 {
             newch = cell_glyph(cp.y, cp.x, dungeon);
         }
     }
@@ -921,6 +922,29 @@ pub unsafe fn dist_cp(c1: IVec2, c2: IVec2) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn monster_rendering_observes_live_supplied_floor_visibility() {
+        use super::*;
+        let dungeon = Dungeon::empty();
+        let flag = std::sync::atomic::AtomicU8::new(0);
+        let position = IVec2::new(5, 5);
+        dungeon.player.set_pos(position);
+        dungeon.with_level_mut(|level| level.map.set(position, crate::tile::Tile::Door));
+        let id = dungeon.monster_list.spawn_actor();
+        crate::draw::write_cell_glyph(position, ' ');
+        unsafe { set_oldch(id, position, &dungeon, &flag); }
+        assert_eq!(Mon::get(id, &dungeon).unwrap().oldch, b' ');
+        let callback = || flag.store(1, Ordering::Relaxed);
+        callback();
+        unsafe { set_oldch(id, position, &dungeon, &flag); }
+        assert_eq!(Mon::get(id, &dungeon).unwrap().oldch, b'+');
+        // Changing the actual dungeon flag must not replace the supplied dependency.
+        dungeon.set_see_floor(true);
+        flag.store(0, Ordering::Relaxed);
+        unsafe { set_oldch(id, position, &dungeon, &flag); }
+        assert_eq!(Mon::get(id, &dungeon).unwrap().oldch, b' ');
+        crate::ui::terminal::UI.clear();
+    }
     use super::*;
 
     #[test]

@@ -17,6 +17,7 @@
 //! across gameplay helpers or callbacks.
 
 use crate::rnd::Random;
+use std::sync::atomic::Ordering;
 
 use crate::entity::chase::{runto, see_monst};
 use crate::entity::monsters::save;
@@ -159,7 +160,7 @@ pub unsafe fn fight(
     to_death: *mut u8,
     kamikaze: *mut u8,
     vf_hit: *mut i32,
-    fight_flush: *const u8,
+    fight_flush: &std::sync::atomic::AtomicU8,
     monsters: *mut [MonsterInfo; 26],
     weap_info: *const [ObjInfo; 10],
     e_levels: *const [i32; 21],
@@ -270,7 +271,7 @@ pub unsafe fn attack(
     no_command: *mut i32,
     vf_hit: *mut i32,
     purse: &std::sync::atomic::AtomicI32,
-    fight_flush: *const u8,
+    fight_flush: &std::sync::atomic::AtomicU8,
     e_levels: *const [i32; 21],
     monsters: *mut [MonsterInfo; 26],
     inpack: &std::sync::atomic::AtomicI32,
@@ -551,7 +552,7 @@ pub unsafe fn attack(
         miss(Some(&mname), None, false as u8, random, to_death);
     }
 
-    if *fight_flush != 0 && *to_death == 0 {
+    if fight_flush.load(Ordering::Relaxed) != 0 && *to_death == 0 {
         flush_type();
     }
     count.store(0, std::sync::atomic::Ordering::Relaxed);
@@ -996,7 +997,7 @@ pub unsafe fn remove_mon(
     has_hit: *mut u8,
     to_death: *mut u8,
     kamikaze: *mut u8,
-    fight_flush: *const u8,
+    fight_flush: &std::sync::atomic::AtomicU8,
     weap_info: *const [ObjInfo; 10],
 ) {
     let Some(mon) = Mon::get(tp, dungeon) else {
@@ -1032,7 +1033,7 @@ pub unsafe fn remove_mon(
     if on_p(tp, MonsterFlags::TARGET, dungeon) {
         *kamikaze = false as u8;
         *to_death = false as u8;
-        if *fight_flush != 0 {
+        if fight_flush.load(Ordering::Relaxed) != 0 {
             flush_type();
         }
     }
@@ -1050,7 +1051,7 @@ pub unsafe fn killed(
     to_death: *mut u8,
     kamikaze: *mut u8,
     vf_hit: *mut i32,
-    fight_flush: *const u8,
+    fight_flush: &std::sync::atomic::AtomicU8,
     monsters: *mut [MonsterInfo; 26],
     weap_info: *const [ObjInfo; 10],
     e_levels: *const [i32; 21],
@@ -1112,7 +1113,7 @@ pub unsafe fn killed(
     }
 
     check_level(random, dungeon, e_levels);
-    if *fight_flush != 0 {
+    if fight_flush.load(Ordering::Relaxed) != 0 {
         flush_type();
     }
 }

@@ -160,7 +160,7 @@ pub unsafe fn missile(
     to_death: *mut u8,
     kamikaze: *mut u8,
     vf_hit: *mut i32,
-    fight_flush: *const u8,
+    fight_flush: &std::sync::atomic::AtomicU8,
     monsters: *mut [MonsterInfo; 26],
     e_levels: *const [i32; 21],
     max_stats: &std::sync::RwLock<Stats>,
@@ -203,7 +203,7 @@ pub unsafe fn do_motion(id: ThingId, ydelta: i32, xdelta: i32, dungeon: &Dungeon
         let h = hero(dungeon);
         if (pos.x != h.x || pos.y != h.y) && cansee(pos.y, pos.x, dungeon) != 0 && terse == 0 {
             let mut ch = chat(pos.y, pos.x, dungeon);
-            if ch == FLOOR && !show_floor() {
+            if ch == FLOOR && !show_floor(dungeon.see_floor()) {
                 ch = ' ' as i32;
             }
             crate::draw::write_cell_glyph(pos, ch as u8 as char);
@@ -352,7 +352,7 @@ pub unsafe fn hit_monster(
     to_death: *mut u8,
     kamikaze: *mut u8,
     vf_hit: *mut i32,
-    fight_flush: *const u8,
+    fight_flush: &std::sync::atomic::AtomicU8,
     monsters: *mut [MonsterInfo; 26],
     weap_info: *const [ObjInfo; 10],
     e_levels: *const [i32; 21],
@@ -505,7 +505,7 @@ mod tests {
         let _: unsafe fn(
             i32, i32, ThingId, &mut Random, &Dungeon,
             &std::sync::atomic::AtomicI32, &std::sync::atomic::AtomicI32,
-            *mut u8, *mut u8, *mut u8, *mut i32, *const u8,
+            *mut u8, *mut u8, *mut u8, *mut i32, &std::sync::atomic::AtomicU8,
             *mut [MonsterInfo; 26], *const [ObjInfo; 10], *const [i32; 21],
         ) -> i32 = hit_monster;
     }

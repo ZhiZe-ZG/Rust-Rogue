@@ -40,7 +40,7 @@ const STARVETIME: i32 = 850;
 // ─── Extern C globals ────────────────────────────────────────────────────────
 
 use crate::game::globals::{
-    after, jump, no_command, running, terse, to_death,
+    after, no_command, running, terse, to_death,
 };
 
 // ─── Module-local helpers ─────────────────────────────────────────────────────
@@ -69,7 +69,7 @@ pub unsafe fn ring_effects(random: &mut Random) {
             Some(RingType::Teleport) => {
                 if random.rnd(50) == 0
                 {
-                    crate::wizard::teleport(random);
+                    crate::wizard::teleport(random, DUNGEON.see_floor_atomic(), DUNGEON.jump_atomic(), &DUNGEON.command_state.firstmove, &DUNGEON.lamp_history);
                 }
             }
             _ => {}
@@ -292,8 +292,8 @@ pub unsafe fn come_down() {
 
 /// visuals:
 /// Change the displayed characters for the hallucinating player.
-pub unsafe fn visuals(random: &mut Random) {
-    if after == 0 || (running != 0 && jump != 0) {
+pub unsafe fn visuals(random: &mut Random, jump: &std::sync::atomic::AtomicU8) {
+    if after == 0 || (running != 0 && jump.load(Ordering::Relaxed) != 0) {
         return;
     }
 

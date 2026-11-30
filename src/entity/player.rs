@@ -9,6 +9,7 @@
 //! Repeat `count` is a shared atomic accessed with relaxed ordering, not a raw
 //! dependency pointer.
 use crate::config::GameConfig;
+use std::sync::atomic::{AtomicU8, Ordering};
 use crate::draw::{
     enter_room as draw_enter_room, leave_room as draw_leave_room, turnref as draw_turnref,
 };
@@ -659,15 +660,28 @@ pub unsafe fn turn_ok(y: i32, x: i32, dungeon: &Dungeon) -> u8 {
 }
 
 #[inline]
-unsafe fn move_stuff(next_pos: &mut IVec2, fl: u8, dungeon: &Dungeon, random: &mut Random, oldpos: *const IVec2) {
+unsafe fn move_stuff(next_pos: &mut IVec2, fl: u8, dungeon: &Dungeon, random: &mut Random, history: &crate::dungeon::LampHistory) {
     let hero = dungeon.player.pos();
-    crate::draw::write_cell_glyph(hero, floor_at(dungeon) as char);
+    move_stuff_with_callbacks(*next_pos, fl, dungeon, history,
+        || crate::draw::write_cell_glyph(hero, floor_at(dungeon) as char),
+        |position| draw_leave_room(position, random));
+}
+
+fn move_stuff_with_callbacks(next_pos: IVec2, fl: u8, dungeon: &Dungeon,
+    history: &crate::dungeon::LampHistory, redraw: impl FnOnce(), leave: impl FnOnce(IVec2)) {
+    redraw();
     if (fl as u8 & F_PASS as u8) != 0
-        && dungeon.with_level(|level| level.is_door_at((*oldpos).y as usize, (*oldpos).x as usize))
+        && history_was_door(dungeon, history)
     {
-        draw_leave_room(*next_pos, random);
+        leave(next_pos);
     }
-    dungeon.player.set_pos(*next_pos);
+    dungeon.player.set_pos(next_pos);
+}
+
+/// Read history here, not at movement entry: earlier callbacks can call look.
+fn history_was_door(dungeon: &Dungeon, history: &crate::dungeon::LampHistory) -> bool {
+    let (oldpos, _) = history.get();
+    dungeon.with_level(|level| level.is_door_at(oldpos.y as usize, oldpos.x as usize))
 }
 
 /// Applies the trap at the given map cell, returning the trap kind that fired.
@@ -690,6 +704,10 @@ pub unsafe fn be_trapped(
     to_death: *const u8,
     terse: *const u8,
     max_stats: &std::sync::RwLock<Stats>,
+    see_floor: &AtomicU8,
+    jump: &AtomicU8,
+    firstmove: &AtomicU8,
+    history: &crate::dungeon::LampHistory,
 ) -> TrapType {
     let trap =
         dungeon.with_level(|current| current.trap_at(pos.y as usize, pos.x as usize));
@@ -758,7 +776,7 @@ pub unsafe fn be_trapped(
             }
         }
         TrapType::Teleport => {
-            teleport(random);
+            teleport(random, see_floor, jump, firstmove, history);
         }
         TrapType::Dart => {
             let stats = dungeon.player.stats();
@@ -821,10 +839,11 @@ pub unsafe fn be_trapped(
 #[inline]
 unsafe fn try_passgo_turn(
     dy: &mut i32, dx: &mut i32, dungeon: &Dungeon,
-    passgo: *const u8, running: *const u8, runch: *mut crate::direction::Direction,
+    passgo: &std::sync::atomic::AtomicU8, running: *const u8, runch: *mut crate::direction::Direction,
+    jump: &AtomicU8,
 ) -> bool {
     let current_room = dungeon.player.room();
-    if *passgo == 0
+    if passgo.load(Ordering::Relaxed) == 0
         || *running == 0
         || current_room.is_none()
         || !dungeon.with_level(|level| level.room_gone(current_room))
@@ -848,7 +867,7 @@ unsafe fn try_passgo_turn(
             *dy = 1;
         }
         *dx = 0;
-        draw_turnref();
+        draw_turnref(jump);
         true
     } else if *runch == crate::direction::Direction::South
         || *runch == crate::direction::Direction::North
@@ -866,7 +885,7 @@ unsafe fn try_passgo_turn(
             *dx = 1;
         }
         *dy = 0;
-        draw_turnref();
+        draw_turnref(jump);
         true
     } else {
         false
@@ -898,14 +917,14 @@ pub unsafe fn do_move(
     dx: i32,
     dungeon: &Dungeon,
     random: &mut Random,
-    firstmove: *mut u8,
+    firstmove: &std::sync::atomic::AtomicU8,
     no_move: *mut i32,
     after: *mut u8,
     running: *mut u8,
     to_death: *mut u8,
-    passgo: *const u8,
+    passgo: &std::sync::atomic::AtomicU8,
     runch: *mut crate::direction::Direction,
-    oldpos: *const IVec2,
+    oldpos: &crate::dungeon::LampHistory,
     count: &std::sync::atomic::AtomicI32,
     no_command: *mut i32,
     group: &std::sync::atomic::AtomicI32,
@@ -916,9 +935,11 @@ pub unsafe fn do_move(
     quiet: &std::sync::atomic::AtomicI32,
     kamikaze: *mut u8,
     vf_hit: *mut i32,
-    fight_flush: *const u8,
+    fight_flush: &std::sync::atomic::AtomicU8,
     monsters: *mut [MonsterInfo; 26],
     e_levels: *const [i32; 21],
+    jump: &AtomicU8,
+    see_floor: &AtomicU8,
 ) -> Option<u8> {
     let mut pickup = None;
     let mut next_pos = IVec2 { x: 0, y: 0 };
@@ -928,7 +949,7 @@ pub unsafe fn do_move(
     let mut ch: u8;
     let fl: u8;
 
-    *firstmove = false as u8;
+    firstmove.store(0, Ordering::Relaxed);
     if *no_move != 0 {
         *no_move -= 1;
         msg_str("you are still stuck in the bear trap");
@@ -955,7 +976,7 @@ pub unsafe fn do_move(
             || next_pos.y <= 0
             || next_pos.y >= GameConfig::SCREEN_LINES - 1
         {
-            if try_passgo_turn(&mut current_dy, &mut current_dx, dungeon, passgo, running, runch) {
+            if try_passgo_turn(&mut current_dy, &mut current_dx, dungeon, passgo, running, runch, jump) {
                 next_pos.y = hero.y + current_dy;
                 next_pos.x = hero.x + current_dx;
                 continue;
@@ -1005,7 +1026,8 @@ pub unsafe fn do_move(
         }
         TRAP => {
             let trap = be_trapped(next_pos, dungeon, random, running, count, no_move,
-                no_command, group, has_hit, weap_info, to_death, terse, max_stats);
+                no_command, group, has_hit, weap_info, to_death, terse, max_stats,
+                see_floor, jump, firstmove, oldpos);
             if trap == TrapType::Door || trap == TrapType::Teleport {
                 return None;
             }
@@ -1018,7 +1040,8 @@ pub unsafe fn do_move(
         FLOOR => {
             if (fl as u8 & F_REAL as u8) == 0 {
                 be_trapped(dungeon.player.pos(), dungeon, random, running, count, no_move,
-                    no_command, group, has_hit, weap_info, to_death, terse, max_stats);
+                    no_command, group, has_hit, weap_info, to_death, terse, max_stats,
+                    see_floor, jump, firstmove, oldpos);
             }
             move_stuff(&mut next_pos, fl, dungeon, random, oldpos);
         }
@@ -1056,6 +1079,48 @@ mod tests {
     use super::*;
     use crate::item::arena::{allocated_count, new_item_id, new_object_id};
 
+    #[test]
+    fn movement_history_is_read_after_a_callback_updates_it() {
+        let dungeon = Dungeon::empty();
+        let floor = IVec2::new(4, 5);
+        let door = IVec2::new(6, 7);
+        dungeon.with_level_mut(|level| {
+            level.map.set(floor, crate::tile::Tile::Floor);
+            level.map.set(door, crate::tile::Tile::Door);
+        });
+        dungeon.lamp_history.set(floor, Some(1));
+        assert!(!history_was_door(&dungeon, &dungeon.lamp_history));
+        let callback = || dungeon.lamp_history.set(door, Some(2));
+        callback();
+        assert!(history_was_door(&dungeon, &dungeon.lamp_history));
+        assert_eq!(dungeon.lamp_history.get(), (door, Some(2)));
+    }
+
+    #[test]
+    fn move_stuff_observes_history_changed_by_render_callback() {
+        let dungeon = Dungeon::empty();
+        let floor = IVec2::new(4, 5);
+        let door = IVec2::new(6, 7);
+        let destination = IVec2::new(8, 9);
+        dungeon.with_level_mut(|level| {
+            level.map.set(floor, crate::tile::Tile::Floor);
+            level.map.set(door, crate::tile::Tile::Door);
+        });
+        dungeon.lamp_history.set(floor, None);
+        let left = std::cell::Cell::new(false);
+        move_stuff_with_callbacks(destination, F_PASS, &dungeon, &dungeon.lamp_history,
+            || dungeon.lamp_history.set(door, Some(1)),
+            |pos| { assert_eq!(pos, destination); left.set(true); });
+        assert!(left.get(), "door history must be read after redraw callback");
+        assert_eq!(dungeon.player.pos(), destination);
+        // The inverse transition must also be observed, rather than cached true.
+        left.set(false);
+        move_stuff_with_callbacks(floor, F_PASS, &dungeon, &dungeon.lamp_history,
+            || dungeon.lamp_history.set(floor, None), |_| left.set(true));
+        assert!(!left.get());
+        assert_eq!(dungeon.player.pos(), floor);
+    }
+
     /// Retained test serialization; all model state below is dungeon-local.
     fn serial() -> std::sync::MutexGuard<'static, ()> {
         static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -1067,34 +1132,35 @@ mod tests {
     fn blocked_movement_returns_no_pickup_code() {
         let dungeon = Dungeon::empty();
         let mut random = crate::rnd::RNG.lock().unwrap();
-        let mut firstmove = 1;
+        let firstmove = &dungeon.command_state.firstmove;
+        firstmove.store(1, Ordering::Relaxed);
         let mut no_move = 0;
         let mut after = 1;
         let mut running = 0;
         let mut to_death = 0;
-        let passgo = 0;
+        let passgo = AtomicU8::new(0);
         let mut runch = crate::direction::Direction::None;
         let oldpos = dungeon.player.pos();
         let mut no_command = 0;
         let mut has_hit = 0;
         let mut kamikaze = 0;
         let mut vf_hit = 0;
-        let fight_flush = 0;
+        let fight_flush = AtomicU8::new(0);
         let terse = 0;
         unsafe {
             let result = do_move(-100, -100, &dungeon, &mut random,
-                &raw mut firstmove, &raw mut no_move, &raw mut after,
-                &raw mut running, &raw mut to_death, &raw const passgo,
-                &raw mut runch, &oldpos, &dungeon.command_state.count,
+                firstmove, &raw mut no_move, &raw mut after,
+                &raw mut running, &raw mut to_death, &passgo,
+                &raw mut runch, &dungeon.lamp_history, &dungeon.command_state.count,
                 &raw mut no_command, &dungeon.group, &raw mut has_hit,
                 &raw const crate::game::globals::weap_info, &terse,
                 &dungeon.player.max_stats, &dungeon.player.quiet,
                 &raw mut kamikaze, &raw mut vf_hit, &fight_flush,
-                &raw mut crate::game::globals::monsters, &crate::game::globals::e_levels);
+                &raw mut crate::game::globals::monsters, &crate::game::globals::e_levels, dungeon.jump_atomic(), dungeon.see_floor_atomic());
             assert_eq!(result, None);
         }
         assert_eq!(after, 0);
-        assert_eq!(firstmove, 0);
+        assert_eq!(firstmove.load(Ordering::Relaxed), 0);
         assert_eq!(dungeon.player.pos(), oldpos);
     }
 

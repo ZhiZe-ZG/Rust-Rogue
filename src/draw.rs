@@ -29,6 +29,8 @@ use crate::tile::Tile;
 use crate::tile::TrapType;
 use crate::ui::output;
 use glam::IVec2;
+use std::sync::atomic::{AtomicU8, Ordering};
+use crate::dungeon::LampHistory;
 
 // ─── Glyphs ───────────────────────────────────────────────────────────────────
 
@@ -63,7 +65,7 @@ const LAMPDIST: i32 = 3;
 // ─── Process-wide flags read by the draw loop ────────────────────────────────
 
 use crate::game::globals::{
-    after, door_stop, firstmove, jump, oldpos, oldrp, runch, running, see_floor,
+    after, door_stop, runch, running,
 };
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -401,7 +403,7 @@ pub unsafe fn add_pass() {
 /// look:
 /// This routine actually draws the screen. Called with `wakeup` true to
 /// wake monsters that the hero can now see.
-pub unsafe fn look(wakeup: u8, random: &mut Random) {
+pub unsafe fn look(wakeup: u8, random: &mut Random, see_floor: &AtomicU8, jump: &AtomicU8, firstmove: &AtomicU8, history: &LampHistory) {
     let mut ch: i32;
     let mut ey: i32;
     let mut ex: i32;
@@ -413,18 +415,14 @@ pub unsafe fn look(wakeup: u8, random: &mut Random) {
     let mut sumhero: i32 = 0;
     let mut diffhero: i32 = 0;
     let hero = hero_pos();
-
-    if !(oldpos.x == hero.x && oldpos.y == hero.y) {
-        erase_lamp(oldpos, oldrp);
-        oldpos = hero;
-        oldrp = DUNGEON.player.room();
-    }
+    update_lamp_history(history, hero, || DUNGEON.player.room(),
+        |oldpos, oldrp| erase_lamp(oldpos, oldrp, see_floor.load(Ordering::Relaxed) != 0));
 
     ey = hero.y + 1;
     ex = hero.x + 1;
     sx = hero.x - 1;
     sy = hero.y - 1;
-    if door_stop != 0 && firstmove == 0 && running != 0 {
+    if door_stop != 0 && firstmove.load(Ordering::Relaxed) == 0 && running != 0 {
         sumhero = hero.y + hero.x;
         diffhero = hero.y - hero.x;
     }
@@ -481,7 +479,7 @@ pub unsafe fn look(wakeup: u8, random: &mut Random) {
                         })
                         .unwrap_or(false);
                     if player_has(MonsterFlags::SEEMONST) && invis {
-                        if door_stop != 0 && firstmove == 0 {
+                        if door_stop != 0 && firstmove.load(Ordering::Relaxed) == 0 {
                             running = false as u8;
                         }
                         continue;
@@ -519,7 +517,7 @@ pub unsafe fn look(wakeup: u8, random: &mut Random) {
             if player_room.is_some()
                 && crate::game::room_dark(player_room)
                 && !crate::game::room_gone(player_room)
-                && see_floor == 0
+                && see_floor.load(Ordering::Relaxed) == 0
                 && ch == FLOOR as i32
             {
                 ch = b' ' as i32;
@@ -530,7 +528,7 @@ pub unsafe fn look(wakeup: u8, random: &mut Random) {
                 crate::ui::terminal::UI.write_glyph((ch as u8) as char);
             }
 
-            if door_stop != 0 && firstmove == 0 && running != 0 {
+            if door_stop != 0 && firstmove.load(Ordering::Relaxed) == 0 && running != 0 {
                 if runch == crate::direction::Direction::West && x == ex {
                     continue;
                 }
@@ -576,11 +574,22 @@ pub unsafe fn look(wakeup: u8, random: &mut Random) {
         }
     }
 
-    if door_stop != 0 && firstmove == 0 && passcount > 1 {
+    if door_stop != 0 && firstmove.load(Ordering::Relaxed) == 0 && passcount > 1 {
         running = false as u8;
     }
-    if running == 0 || jump == 0 {
+    if running == 0 || jump.load(Ordering::Relaxed) == 0 {
         crate::ui::terminal::UI.write_glyph_at(IVec2::new(hero.x, hero.y), '@');
+    }
+}
+
+/// Copy the matching history pair, release its lock, then erase and update.
+/// Room is read after erasure, at the original update boundary.
+fn update_lamp_history(history: &LampHistory, hero: IVec2,
+    room: impl FnOnce() -> Option<usize>, erase: impl FnOnce(IVec2, Option<usize>)) {
+    let (oldpos, oldrp) = history.get();
+    if oldpos != hero {
+        erase(oldpos, oldrp);
+        history.set(hero, room());
     }
 }
 
@@ -606,8 +615,8 @@ pub unsafe fn trip_ch(y: i32, x: i32, ch: i32, random: &mut Random) -> i32 {
 
 /// erase_lamp:
 /// Clear the highlighted floor cells when a lamp fades in a dark room.
-pub unsafe fn erase_lamp(pos: IVec2, rp: Option<usize>) {
-    if !((see_floor != 0)
+pub unsafe fn erase_lamp(pos: IVec2, rp: Option<usize>, floor_visible: bool) {
+    if !(floor_visible
         && rp.is_some()
         && crate::game::room_dark(rp)
         && !crate::game::room_gone(rp)
@@ -772,10 +781,10 @@ pub unsafe fn leave_room(cp: IVec2, random: &mut Random) {
 
 /// turnref:
 /// Decide whether to refresh at a passage turning or not.
-pub unsafe fn turnref() {
+pub unsafe fn turnref(jump: &AtomicU8) {
     let hero = hero_pos();
     if (flat_at(hero.y, hero.x) as u8 & F_SEEN as u8) == 0 {
-        if jump != 0 {
+        if jump.load(Ordering::Relaxed) != 0 {
             output::refresh();
         }
         set_seen_at(hero.y, hero.x);
@@ -785,6 +794,51 @@ pub unsafe fn turnref() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn look_history_erases_matching_pair_then_updates_after_callback() {
+        let history = LampHistory::new();
+        let oldpos = IVec2::new(4, 5);
+        let hero = IVec2::new(6, 7);
+        let room = std::cell::Cell::new(Some(2));
+        history.set(oldpos, Some(1));
+        update_lamp_history(&history, hero, || room.get(), |position, prior_room| {
+            assert_eq!((position, prior_room), (oldpos, Some(1)));
+            // Reentrant access must be possible; update timing still follows erasure.
+            history.set(IVec2::new(8, 9), Some(3));
+            room.set(Some(4));
+        });
+        assert_eq!(history.get(), (hero, Some(4)));
+        update_lamp_history(&history, hero, || panic!("same-position room updated"),
+            |_, _| panic!("same-position lamp erased"));
+        assert_eq!(history.get(), (hero, Some(4)));
+    }
+
+    #[test]
+    fn erase_lamp_uses_old_visibility_while_current_owner_remains_off() {
+        let old_rooms = DUNGEON.with_level(|level| level.rooms.clone());
+        let old_pos = DUNGEON.player.pos();
+        let was_blind = DUNGEON.player.has_flag(MonsterFlags::BLIND);
+        let old_flag = DUNGEON.see_floor();
+        let mut room = crate::structure::Room::new(IVec2::new(2, 2), IVec2::new(10, 10));
+        room.dark = true;
+        DUNGEON.with_level_mut(|level| level.rooms = vec![room]);
+        DUNGEON.player.set_pos(IVec2::new(5, 5));
+        DUNGEON.player.remove_flag(MonsterFlags::BLIND);
+        DUNGEON.set_see_floor(false);
+        let floor = IVec2::new(4, 5);
+        write_cell_glyph(floor, '.');
+        unsafe { erase_lamp(IVec2::new(5, 5), Some(0), false); }
+        assert_eq!(screen_glyph_at(floor), '.');
+        unsafe { erase_lamp(IVec2::new(5, 5), Some(0), true); }
+        assert_eq!(screen_glyph_at(floor), ' ');
+        assert!(!DUNGEON.see_floor());
+        DUNGEON.with_level_mut(|level| level.rooms = old_rooms);
+        DUNGEON.player.set_pos(old_pos);
+        if was_blind { DUNGEON.player.add_flag(MonsterFlags::BLIND); }
+        DUNGEON.set_see_floor(old_flag);
+        crate::ui::terminal::UI.clear();
+    }
 
     #[test]
     fn flat_flag_bits_round_trip() {

@@ -76,7 +76,7 @@ unsafe fn player_has(flag: MonsterFlags, dungeon: &Dungeon) -> bool {
 unsafe fn floor_char_for_room(dungeon: &Dungeon) -> u8 {
     if dungeon.with_level(|level| level.room_gone(proom(dungeon))) {
         PASSAGE
-    } else if show_floor() {
+    } else if show_floor(dungeon.see_floor()) {
         FLOOR
     } else {
         b' ' as u8

@@ -456,6 +456,7 @@ unsafe fn build_snapshot() -> GameSnapshot {
     };
 
     let daemons: Vec<CDelayedAction> = DUNGEON.scheduler.snapshot().to_vec();
+    let (oldpos, oldrp) = DUNGEON.lamp_history.get();
 
     GameSnapshot {
         after: after != 0,
@@ -463,27 +464,27 @@ unsafe fn build_snapshot() -> GameSnapshot {
         seenstairs: DUNGEON.seen_stairs(),
         amulet: DUNGEON.has_amulet(),
         door_stop: door_stop != 0,
-        fight_flush: fight_flush != 0,
-        firstmove: firstmove != 0,
+        fight_flush: DUNGEON.fight_flush(),
+        firstmove: DUNGEON.command_state.firstmove.load(Ordering::Relaxed) != 0,
         got_ltc: false,
         has_hit: has_hit != 0,
         in_shell: false,
         inv_describe: true,
-        jump: jump != 0,
+        jump: DUNGEON.jump(),
         kamikaze: kamikaze != 0,
         lower_msg: crate::ui::terminal::UI.lower_msg_enabled(),
         move_on: DUNGEON.command_state.move_on.get(),
         msg_esc: crate::ui::terminal::UI.msg_esc_enabled(),
-        passgo: passgo != 0,
+        passgo: DUNGEON.passgo(),
         playing: playing != 0,
         q_comm: false,
         running: running != 0,
         save_msg: crate::ui::terminal::UI.save_msg_enabled(),
-        see_floor: see_floor != 0,
+        see_floor: DUNGEON.see_floor(),
         stat_msg: crate::ui::terminal::UI.stat_msg_enabled(),
         terse: terse != 0,
         to_death: to_death != 0,
-        tombstone: tombstone != 0,
+        tombstone: DUNGEON.tombstone(),
         wizard: crate::wizard::wizard_mode(),
         pack_used: *DUNGEON.player.pack_used.lock().unwrap_or_else(|poison| poison.into_inner()),
         dir_ch: Direction::None,
@@ -608,24 +609,24 @@ unsafe fn apply_snapshot(s: GameSnapshot) {
     DUNGEON.set_seen_stairs(s.seenstairs);
     DUNGEON.set_amulet(s.amulet);
     set_flag!(door_stop);
-    set_flag!(fight_flush);
-    set_flag!(firstmove);
+    DUNGEON.set_fight_flush(s.fight_flush);
+    DUNGEON.command_state.firstmove.store(s.firstmove as u8, Ordering::Relaxed);
     set_flag!(has_hit);
-    set_flag!(jump);
+    DUNGEON.set_jump(s.jump);
     set_flag!(kamikaze);
     crate::ui::terminal::UI.lower_msg.store(s.lower_msg as u8, std::sync::atomic::Ordering::Relaxed);
     DUNGEON.command_state.move_on.set(s.move_on);
     crate::ui::terminal::UI.msg_esc.store(s.msg_esc as u8, std::sync::atomic::Ordering::Relaxed);
-    set_flag!(passgo);
+    DUNGEON.set_passgo(s.passgo);
     set_flag!(playing);
     set_flag!(running);
     crate::ui::terminal::UI.save_msg.store(s.save_msg as u8, std::sync::atomic::Ordering::Relaxed);
-    set_flag!(see_floor);
+    DUNGEON.set_see_floor(s.see_floor);
     crate::ui::terminal::UI.stat_msg.store(s.stat_msg as u8, std::sync::atomic::Ordering::Relaxed);
     // Keep the serialized terse field for compatibility, but output is now
     // fixed to verbose by the compile-time constant.
     set_flag!(to_death);
-    set_flag!(tombstone);
+    DUNGEON.set_tombstone(s.tombstone);
     crate::wizard::set_wizard_mode(s.wizard);
     *DUNGEON.player.pack_used.lock().unwrap_or_else(|poison| poison.into_inner()) = s.pack_used;
     runch = s.runch;
@@ -713,7 +714,7 @@ unsafe fn apply_snapshot(s: GameSnapshot) {
     DUNGEON.player.quiet.store(s.quiet, std::sync::atomic::Ordering::Relaxed);
     vf_hit = s.vf_hit;
     DUNGEON.set_seed_metadata(s.seed);
-    oldpos = s.oldpos;
+    DUNGEON.lamp_history.set(s.oldpos, s.oldrp);
 
     // ── in-place tables ─────────────────────────────────────────────────
     for (i, stats) in s.monster_stats.iter().enumerate() {
@@ -856,13 +857,48 @@ unsafe fn apply_snapshot(s: GameSnapshot) {
 
     // ── misc ────────────────────────────────────────────────────────────
     DUNGEON.player.set_max_stats(s.max_stats);
-    oldrp = s.oldrp;
     DUNGEON.scheduler.set_between(s.between);
     DUNGEON.group.store(s.group, std::sync::atomic::Ordering::Relaxed);
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn all_eight_owned_fields_are_live_saved_and_restored() {
+        use super::*;
+        unsafe {
+            let original = build_snapshot();
+            for enabled in [true, false] {
+                DUNGEON.set_fight_flush(enabled);
+                DUNGEON.set_jump(enabled);
+                DUNGEON.set_passgo(enabled);
+                DUNGEON.set_see_floor(!enabled);
+                DUNGEON.set_tombstone(!enabled);
+                DUNGEON.command_state.firstmove.store(enabled as u8, Ordering::Relaxed);
+                let pair = if enabled { (IVec2::new(5, 6), Some(2)) } else { (IVec2::new(7, 8), None) };
+                DUNGEON.lamp_history.set(pair.0, pair.1);
+                let saved = build_snapshot();
+                assert_eq!((saved.fight_flush, saved.jump, saved.passgo), (enabled, enabled, enabled));
+                assert_eq!((saved.see_floor, saved.tombstone, saved.firstmove), (!enabled, !enabled, enabled));
+                assert_eq!((saved.oldpos, saved.oldrp), pair);
+                let text = ron::ser::to_string(&saved).unwrap();
+                DUNGEON.set_fight_flush(!enabled);
+                DUNGEON.set_jump(!enabled);
+                DUNGEON.set_passgo(!enabled);
+                DUNGEON.set_see_floor(enabled);
+                DUNGEON.set_tombstone(enabled);
+                DUNGEON.command_state.firstmove.store(!enabled as u8, Ordering::Relaxed);
+                DUNGEON.lamp_history.set(IVec2::ZERO, None);
+                apply_snapshot(ron::de::from_str(&text).unwrap());
+                let restored = build_snapshot();
+                assert_eq!((restored.fight_flush, restored.jump, restored.passgo), (enabled, enabled, enabled));
+                assert_eq!((restored.see_floor, restored.tombstone, restored.firstmove), (!enabled, !enabled, enabled));
+                assert_eq!((restored.oldpos, restored.oldrp), pair);
+                assert_eq!(DUNGEON.lamp_history.get(), pair);
+            }
+            apply_snapshot(original);
+        }
+    }
     use super::*;
 
     /// A snapshot round-trips through RON without loss.

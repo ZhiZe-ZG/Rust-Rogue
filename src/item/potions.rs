@@ -204,7 +204,7 @@ unsafe fn do_pot_impl(
     if !player_has(flags, dungeon) {
         dungeon.player.add_flag(flags);
         fuse(daemon, 0, t, AFTER);
-        look(false as u8, random);
+        look(false as u8, random, dungeon.see_floor_atomic(), dungeon.jump_atomic(), &dungeon.command_state.firstmove, &dungeon.lamp_history);
     } else {
         lengthen(daemon, t);
     }

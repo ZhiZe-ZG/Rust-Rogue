@@ -44,8 +44,7 @@ const NORM: i32 = 0;
 const F_SEEN: u8 = 0x40;
 
 use crate::game::globals::{
-    after, door_stop, e_levels, firstmove, jump,
-    no_command, no_move, oldpos, passgo, runch, running, see_floor, terse,
+    e_levels, no_command, terse,
 };
 
 #[inline]
@@ -68,13 +67,13 @@ fn first_is_vowel(s: &str) -> bool {
 
 /// show_floor:
 /// Returns whether the floor of the player's room should be displayed.
-pub unsafe fn show_floor() -> bool {
+pub unsafe fn show_floor(see_floor: bool) -> bool {
     let player_room = DUNGEON.player.room();
     if crate::game::room_dark(player_room)
         && !crate::game::room_gone(player_room)
         && !player_has(MonsterFlags::BLIND)
     {
-        return see_floor != 0;
+        return see_floor;
     }
     true
 }

@@ -27,6 +27,27 @@ mod presence;
 pub use monster_list::{MonsterId, MonsterList};
 pub use monster_map::MonsterMap;
 
+/// Paired lamp position/room history. Accesses return copies, never guards.
+pub struct LampHistory(Mutex<(IVec2, Option<usize>)>);
+
+impl LampHistory {
+    pub const fn new() -> Self {
+        Self(Mutex::new((IVec2::ZERO, None)))
+    }
+
+    pub fn get(&self) -> (IVec2, Option<usize>) {
+        *self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub fn set(&self, position: IVec2, room: Option<usize>) {
+        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = (position, room);
+    }
+}
+
+impl Default for LampHistory {
+    fn default() -> Self { Self::new() }
+}
+
 /// Process-wide owner of the live dungeon level, its counters, and the live
 /// monsters, objects, and player.
 ///
@@ -36,6 +57,12 @@ pub use monster_map::MonsterMap;
 /// `mlist`/`DUNGEON.monster_map` monster owners) with one owner, keeping the
 /// same scoped-closure access pattern (see [`Dungeon::with_level`]).
 pub struct Dungeon {
+    fight_flush: AtomicU8,
+    jump: AtomicU8,
+    passgo: AtomicU8,
+    see_floor: AtomicU8,
+    tombstone: AtomicU8,
+    pub lamp_history: LampHistory,
     /// Open-once score resource, never retained across UI or lock callbacks.
     score_file: Mutex<Option<File>>,
     /// Saved seed metadata, not the live generator state.
@@ -97,6 +124,12 @@ impl Dungeon {
     /// Build an empty dungeon, ready for lazy initialization.
     pub const fn empty() -> Self {
         Self {
+            fight_flush: AtomicU8::new(0),
+            jump: AtomicU8::new(0),
+            passgo: AtomicU8::new(0),
+            see_floor: AtomicU8::new(1),
+            tombstone: AtomicU8::new(1),
+            lamp_history: LampHistory::new(),
             score_file: Mutex::new(None),
             seed_metadata: AtomicI32::new(0),
             inventory_display_index: AtomicI32::new(0),
@@ -126,6 +159,22 @@ impl Dungeon {
     pub fn seed_metadata(&self) -> i32 {
         self.seed_metadata.load(Ordering::Relaxed)
     }
+
+    pub fn fight_flush(&self) -> bool { self.fight_flush.load(Ordering::Relaxed) != 0 }
+    pub fn jump(&self) -> bool { self.jump.load(Ordering::Relaxed) != 0 }
+    pub fn passgo(&self) -> bool { self.passgo.load(Ordering::Relaxed) != 0 }
+    pub fn see_floor(&self) -> bool { self.see_floor.load(Ordering::Relaxed) != 0 }
+    pub fn tombstone(&self) -> bool { self.tombstone.load(Ordering::Relaxed) != 0 }
+    pub fn set_fight_flush(&self, value: bool) { self.fight_flush.store(value as u8, Ordering::Relaxed); }
+    pub fn set_jump(&self, value: bool) { self.jump.store(value as u8, Ordering::Relaxed); }
+    pub fn set_passgo(&self, value: bool) { self.passgo.store(value as u8, Ordering::Relaxed); }
+    pub fn set_see_floor(&self, value: bool) { self.see_floor.store(value as u8, Ordering::Relaxed); }
+    pub fn set_tombstone(&self, value: bool) { self.tombstone.store(value as u8, Ordering::Relaxed); }
+    pub(crate) fn fight_flush_atomic(&self) -> &AtomicU8 { &self.fight_flush }
+    pub(crate) fn jump_atomic(&self) -> &AtomicU8 { &self.jump }
+    pub(crate) fn passgo_atomic(&self) -> &AtomicU8 { &self.passgo }
+    pub(crate) fn see_floor_atomic(&self) -> &AtomicU8 { &self.see_floor }
+    pub(crate) fn tombstone_atomic(&self) -> &AtomicU8 { &self.tombstone }
 
     /// Restore metadata without reseeding any generator.
     pub fn set_seed_metadata(&self, value: i32) {
@@ -483,6 +532,70 @@ pub(crate) fn bump_no_food() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn option_and_command_defaults_are_independent() {
+        use std::sync::atomic::Ordering;
+        let first = super::Dungeon::empty();
+        let second = super::Dungeon::empty();
+        assert!(!first.fight_flush());
+        assert!(!first.jump());
+        assert!(!first.passgo());
+        assert!(first.see_floor());
+        assert!(first.tombstone());
+        assert_eq!(first.command_state.firstmove.load(Ordering::Relaxed), 0);
+        assert_eq!(first.lamp_history.get(), (glam::IVec2::ZERO, None));
+        first.set_fight_flush(true);
+        first.set_jump(true);
+        first.set_passgo(true);
+        first.set_see_floor(false);
+        first.set_tombstone(false);
+        first.command_state.firstmove.store(1, Ordering::Relaxed);
+        first.lamp_history.set(glam::IVec2::new(5, 6), Some(2));
+        assert!(first.fight_flush() && first.jump() && first.passgo());
+        assert!(!first.see_floor() && !first.tombstone());
+        assert!(!second.fight_flush() && !second.jump() && !second.passgo());
+        assert!(second.see_floor() && second.tombstone());
+        assert_eq!(second.command_state.firstmove.load(Ordering::Relaxed), 0);
+        assert_eq!(second.lamp_history.get(), (glam::IVec2::ZERO, None));
+    }
+
+    #[test]
+    fn lamp_history_copies_release_guards_and_recover_poison() {
+        let history = super::LampHistory::new();
+        history.set(glam::IVec2::new(4, 5), Some(3));
+        let copied = history.get();
+        assert!(history.0.try_lock().is_ok());
+        history.set(glam::IVec2::new(7, 8), None);
+        assert_eq!(copied, (glam::IVec2::new(4, 5), Some(3)));
+        let panic = std::panic::catch_unwind(|| {
+            let mut guard = history.0.lock().unwrap();
+            *guard = (glam::IVec2::new(9, 10), Some(1));
+            panic!("cancelled history update");
+        });
+        assert!(panic.is_err());
+        assert_eq!(history.get(), (glam::IVec2::new(9, 10), Some(1)));
+        history.set(glam::IVec2::ZERO, None);
+        assert_eq!(history.get(), (glam::IVec2::ZERO, None));
+    }
+
+    #[test]
+    fn concurrent_history_reads_never_mix_position_and_room() {
+        let history = std::sync::Arc::new(super::LampHistory::new());
+        history.set(glam::IVec2::new(0, 0), Some(0));
+        let writer = history.clone();
+        let thread = std::thread::spawn(move || {
+            for i in 0..1000 {
+                writer.set(glam::IVec2::new(i, -i), Some(i as usize));
+            }
+        });
+        for _ in 0..1000 {
+            let (position, room) = history.get();
+            assert_eq!(room, Some(position.x as usize));
+            assert_eq!(position.y, -position.x);
+        }
+        thread.join().unwrap();
+    }
+
     #[test]
     fn metadata_and_score_resources_are_independent() {
         use std::io::{Read, Seek, SeekFrom, Write};

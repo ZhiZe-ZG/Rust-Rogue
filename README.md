@@ -57,6 +57,9 @@ Callers outside these modules still obtain dependencies from the singleton owner
 - `command_state`: command history, picked-item history, replay/count bookkeeping, and `move_on`. Move-on mode suppresses automatic pickup and persists through repeated/running commands; fresh keyboard input resets it. Pickup receives the mode by value, and the existing saved `move_on` field restores into this owner.
 - `seed_metadata`: the saved seed value in an atomic counter, distinct from the live generator state. Startup supplies the selected seed explicitly to both the dungeon metadata and `Random::set_seed()`; restoration updates only metadata and leaves the live RNG stream untouched.
 - `inventory_display_index`: the numeric `inven` option in a separate atomic counter, passed individually to option display/editing and parsing. The existing `inv_type` save field is preserved, including historical out-of-range values. This option currently does not drive inventory rendering; the refactor does not add display-mode behavior.
+- `fight_flush`, `jump`, `passgo`, `see_floor`, and `tombstone`: five separately owned atomic options, defaulting to `0`, `0`, `0`, `1`, and `1`. Public boolean getters/setters expose their values; gameplay and option callbacks receive individual shared atomic references and load them at the original consumption points, including after callbacks. There is no aggregate option context or whole-turn boolean cache.
+- `command_state.firstmove`: an atomic flag initially `0`, set by a non-blind `RunPrefix` and cleared at the original `do_move()` entry boundary. Running/drawing reads it live; it is not a freshly initialized per-turn local.
+- `lamp_history`: the small `LampHistory` owner for the paired previous position and optional room. `get()` returns a matching copied pair and `set()` replaces both under a short, poison-recovering lock. Drawing erases with no history guard held, then updates only when the hero position changed. Movement reads history after relevant callbacks, not once at movement entry.
 - `score_file`: an open-once `Mutex<Option<File>>` initialized at startup. Score readers/writers receive `&mut File` explicitly in short I/O closures. The owner lock is released before output, input, or score-lock waiting; the handle is never serialized. Existing score-file permissions, disabled behavior, and lock ordering are preserved.
 - `player`: the hero actor and its equipment, defined by `Player` in [src/game/player.rs](src/game/player.rs).
 - `Player` also owns the atomic `purse`, `food_left`, `hungry_state`, and `quiet` counters, plus a separately locked `max_stats` snapshot. Maximum-stat locks are held only for short reads/updates, never across input or gameplay callbacks. Item/entity dependencies remain individual shared atomic or lock references; save field names and initial values are unchanged.
@@ -87,18 +90,12 @@ The remaining mutable game-state bucket is in [src/game/globals.rs](src/game/glo
 - `ALLSCORE`: immutable constant enabling the standard all-scores display mode.
 - `after`: toggles the post-move/status phase used by the command loop.
 - `door_stop`: stops movement when a door is encountered.
-- `fight_flush`: requests a fight/flush update after combat resolution.
-- `firstmove`: indicates the first move in the current turn cycle.
 - `has_hit`: tracks a pending abbreviated combat message so subsequent output can append to or finish it; it is not the attack-success result.
-- `jump`: suppresses intermediate screen updates during running.
 - `kamikaze`: enables the special kamikaze behavior.
-- `passgo`: controls automatic passage-following during running.
 - `playing`: global game-running flag.
 - `running`: whether the player is in a running movement state.
-- `see_floor`: whether floor tiles are visible or hidden.
 - `terse`: immutable constant set to `0`; output is always verbose, not runtime-configurable.
 - `to_death`: controls repeated fighting, not whether the player is dead.
-- `tombstone`: whether the death screen / tombstone is enabled.
 - `master_mode_enabled`: immutable constant set to `1`, enabling the master-mode debugging gate.
 - `runch`: current running direction, represented by `Direction`.
 
@@ -111,8 +108,6 @@ The remaining mutable game-state bucket is in [src/game/globals.rs](src/game/glo
 - `no_move`: remaining turns during which movement is blocked.
 - `vf_hit`: venus-flytrap hit counter state.
 - `e_levels`: constant experience thresholds per level.
-- `oldpos`: previous player position.
-- `oldrp`: previous room index, represented by `Option<usize>`.
 
 #### Runtime tables and arrays
 
@@ -146,7 +141,7 @@ The current owners and other module-local statics outside the main globals modul
 `UiState` also owns the atomic pagination cursor `mpos` and message flags `msg_esc` (allow pagination escape), `save_msg` (remember messages, enabled by default), `lower_msg` (suppress initial capitalization), and `stat_msg` (show status in the message area). Its mutex-protected `huh` history and `prbuf` compatibility scratch buffer replace `HUH` and `PRBUF`. String accessors return copies and release locks before input or output callbacks. Existing snapshot fields remain unchanged and restore into this UI-owned state.
 - Exit-request atomics in [src/startup.rs](src/startup.rs) and the rendered-level cache in [src/daemon.rs](src/daemon.rs).
 
-`CommandState` in [src/command_dispatch.rs](src/command_dispatch.rs) belongs to `Dungeon` and is passed into dispatch and direction input. It owns `again`, `count`, `last_comm`, `last_dir`, `last_pick`, their `l_last_*` history, and `move_on`. Its repeat/run command fields and new-count flag replace the old `COUNTCH`, `DIRECTION`, and `NEWCOUNT` statics. `CommandValue` locks are released after each read/write, never retained across callbacks. The `Command` and `Direction` enums replace untyped command/direction bytes in gameplay state. Quit handling receives its command-versus-interrupt origin explicitly rather than using `q_comm`.
+`CommandState` in [src/command_dispatch.rs](src/command_dispatch.rs) belongs to `Dungeon` and is passed into dispatch and direction input. It owns `again`, `firstmove`, `count`, `last_comm`, `last_dir`, `last_pick`, their `l_last_*` history, and `move_on`. Its repeat/run command fields and new-count flag replace the old `COUNTCH`, `DIRECTION`, and `NEWCOUNT` statics. `CommandValue` locks are released after each read/write, never retained across callbacks. The `Command` and `Direction` enums replace untyped command/direction bytes in gameplay state. Quit handling receives its command-versus-interrupt origin explicitly rather than using `q_comm`.
 
 Former chase-coordinate, name-buffer, random-move return, and material-use scratch globals are no longer separate process-wide owners. `STATLIST` and `VERSION` in [src/vers.rs](src/vers.rs) and the weapon initializer table `INIT_DAM` in [src/item/weapons.rs](src/item/weapons.rs) are immutable constants, not mutable globals.
 
@@ -155,6 +150,8 @@ Former chase-coordinate, name-buffer, random-move return, and material-use scrat
 `Random` owns a plain `StdRng`; synchronization belongs to the shared `RNG`, not the generator's fields. `rnd()`, `roll()`, and `set_seed()` are methods taking `&mut self`. Level/maze generation, item generation, random colors, trap messages, and item/entity gameplay effects receive `&mut Random` explicitly. Callers at the application boundary lock `RNG` and pass that generator onward; code already using the borrowed generator must not lock `RNG` again.
 
 The runtime options in [src/options.rs](src/options.rs) are `flush`, `jump`, `seefloor`, `passgo`, `tombstone`, `inven`, `name`, `fruit`, and `file`. `terse` is no longer an option.
+
+Boolean selection, display/edit callbacks, and parsing use explicit individual dependencies. Disabling `seefloor` supplies the previous visibility to `erase_lamp()` while leaving the current owner disabled; enabling it redraws with the supplied live dependencies. Escape, minus, and unchanged-value behavior are preserved. Death copies `tombstone` only at the death boundary and supplies that decision to the render helper, not through combat callers.
 
 ## Layout
 
@@ -189,6 +186,8 @@ The runtime options in [src/options.rs](src/options.rs) are `flush`, `jump`, `se
 [src/save.rs](src/save.rs) writes the header `ROGUE-RON 1\n`, followed by a Serde/RON `GameSnapshot` defined in [src/state.rs](src/state.rs). This is a Rust snapshot format, not the original C binary save format. Item references and chase targets are encoded as indices or explicit reference variants rather than serialized memory addresses.
 
 The snapshot adapts runtime ownership to saved fields: `seenstairs`, `amulet`, `ntraps`, `max_level`, and `no_food` are saved from `DUNGEON`, while depth is stored in the level snapshot. Daemons and the `between`/`group` counters are also persisted, as are command history, repeat bookkeeping, and `move_on`. Terminal resources, rendering caches, open file handles, and per-iteration pickup results are not restored. Some output-related fields, including message flags and `mpos`, are persisted; not all UI-related state is transient.
+
+The eight existing fields `fight_flush`, `jump`, `passgo`, `see_floor`, `tombstone`, `firstmove`, `oldpos`, and `oldrp` remain live saved state with unchanged names/types and the same header. The five options restore to their individual dungeon atomics, `firstmove` to `CommandState`, and `oldpos`/`oldrp` to one paired history record. Capture and restore access the pair once; these fields are not ignored compatibility scratch. The eight former standalone mutable statics and targeted raw option-pointer contracts are removed; unrelated mutable raw-pointer interfaces and globals are unchanged.
 
 The `trap_names` snapshot field is retained for compatibility and written with the fixed trap names. Older saved names are accepted but ignored during restoration; customized trap names in old saves no longer override `TRAP_NAMES`. A missing `trap_names` field is also accepted.
 

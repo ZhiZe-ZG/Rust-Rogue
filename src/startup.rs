@@ -13,7 +13,7 @@ use crate::dungeon::DUNGEON;
 use crate::entity::chase::roomin;
 use crate::entity::player::MonsterFlags;
 use crate::game::globals::{
-    after, oldpos, oldrp, playing, to_death,
+    after, playing, to_death,
 };
 use crate::init::{init_colors, init_materials, init_names, init_player, init_probs, init_stones};
 use crate::machdep::{init_check, setup, SCOREFILE, SCOREFILE_ENABLED};
@@ -245,7 +245,7 @@ unsafe fn start_game_daemons() {
 /// The main loop of the program.  Loop until the game is over,
 /// refreshing things and looking at the proper times.
 ///
-/// Uses globals: oldpos, oldrp, playing, and the owned inventory option.
+/// Initializes the paired lamp history, playing flag, and owned inventory option.
 pub unsafe fn main_loop_step() {
     DUNGEON.set_inventory_display_index(INV_CLEAR);
 
@@ -255,8 +255,7 @@ pub unsafe fn main_loop_step() {
     parse_rogueopts();
 
     let hero_pos = DUNGEON.player.pos();
-    oldpos = hero_pos;
-    oldrp = roomin(hero_pos, &DUNGEON);
+    DUNGEON.lamp_history.set(hero_pos, roomin(hero_pos, &DUNGEON));
     start_daemon(Daemon::UiRender, 0, AFTER);
     Daemon::UiRender.run(0, &mut RNG.lock().unwrap());
     while playing != 0 && !exit_requested() {

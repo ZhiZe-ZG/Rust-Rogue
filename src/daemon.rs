@@ -92,7 +92,7 @@ impl Daemon {
                 &raw mut globals::no_command,
                 &raw mut globals::vf_hit,
                 &crate::dungeon::DUNGEON.player.purse,
-                &raw const globals::fight_flush,
+                crate::dungeon::DUNGEON.fight_flush_atomic(),
                 &globals::e_levels,
                 &raw mut globals::monsters,
                 &crate::dungeon::DUNGEON.player.inpack,
@@ -105,7 +105,7 @@ impl Daemon {
                 &raw const globals::scr_info,
                 &raw const globals::weap_info,
                 &raw const globals::ws_info,
-                &raw const globals::see_floor,
+                crate::dungeon::DUNGEON.see_floor_atomic(),
                 &raw const globals::ROOM_GOLD,
                 &crate::dungeon::DUNGEON.player.max_stats,
             ),
@@ -114,7 +114,7 @@ impl Daemon {
             Daemon::Unconfuse => crate::daemons::unconfuse(),
             Daemon::Unsee => crate::daemons::unsee(),
             Daemon::Sight => crate::daemons::sight(random),
-            Daemon::Visuals => crate::daemons::visuals(random),
+            Daemon::Visuals => crate::daemons::visuals(random, crate::dungeon::DUNGEON.jump_atomic()),
             Daemon::UiRender => render_current_level(random),
             Daemon::TurnSee => {
                 let _ = crate::item::potions::turn_see(arg as u8, random, &crate::dungeon::DUNGEON);
