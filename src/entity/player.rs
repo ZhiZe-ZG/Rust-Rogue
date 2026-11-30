@@ -707,6 +707,8 @@ pub unsafe fn be_trapped(
     see_floor: &AtomicU8,
     jump: &AtomicU8,
     firstmove: &AtomicU8,
+    door_stop: &AtomicU8,
+    runch: &crate::command_dispatch::CommandValue<crate::direction::Direction>,
     history: &crate::dungeon::LampHistory,
 ) -> TrapType {
     let trap =
@@ -776,7 +778,7 @@ pub unsafe fn be_trapped(
             }
         }
         TrapType::Teleport => {
-            teleport(random, see_floor, jump, firstmove, history);
+            teleport(random, see_floor, jump, firstmove, door_stop, runch, history);
         }
         TrapType::Dart => {
             let stats = dungeon.player.stats();
@@ -839,8 +841,18 @@ pub unsafe fn be_trapped(
 #[inline]
 unsafe fn try_passgo_turn(
     dy: &mut i32, dx: &mut i32, dungeon: &Dungeon,
-    passgo: &std::sync::atomic::AtomicU8, running: *const u8, runch: *mut crate::direction::Direction,
+    passgo: &std::sync::atomic::AtomicU8, running: *const u8, runch: &crate::command_dispatch::CommandValue<crate::direction::Direction>,
     jump: &AtomicU8,
+) -> bool {
+    try_passgo_turn_with_redraw(dy, dx, dungeon, passgo, running, runch, || draw_turnref(jump))
+}
+
+/// Release direction access before redrawing; callbacks may change run state.
+unsafe fn try_passgo_turn_with_redraw(
+    dy: &mut i32, dx: &mut i32, dungeon: &Dungeon,
+    passgo: &AtomicU8, running: *const u8,
+    runch: &crate::command_dispatch::CommandValue<crate::direction::Direction>,
+    mut redraw: impl FnMut(),
 ) -> bool {
     let current_room = dungeon.player.room();
     if passgo.load(Ordering::Relaxed) == 0
@@ -853,24 +865,24 @@ unsafe fn try_passgo_turn(
     }
 
     let hero = dungeon.player.pos();
-    if *runch == crate::direction::Direction::West || *runch == crate::direction::Direction::East {
+    if runch.get() == crate::direction::Direction::West || runch.get() == crate::direction::Direction::East {
         let b1 = hero.y != 1 && turn_ok(hero.y - 1, hero.x, dungeon) != 0;
         let b2 = hero.y != GameConfig::SCREEN_LINES - 2 && turn_ok(hero.y + 1, hero.x, dungeon) != 0;
         if !(b1 ^ b2) {
             return false;
         }
         if b1 {
-            *runch = crate::direction::Direction::North;
+            runch.set(crate::direction::Direction::North);
             *dy = -1;
         } else {
-            *runch = crate::direction::Direction::South;
+            runch.set(crate::direction::Direction::South);
             *dy = 1;
         }
         *dx = 0;
-        draw_turnref(jump);
+        redraw();
         true
-    } else if *runch == crate::direction::Direction::South
-        || *runch == crate::direction::Direction::North
+    } else if runch.get() == crate::direction::Direction::South
+        || runch.get() == crate::direction::Direction::North
     {
         let b1 = hero.x != 0 && turn_ok(hero.y, hero.x - 1, dungeon) != 0;
         let b2 = hero.x != GameConfig::SCREEN_COLS - 1 && turn_ok(hero.y, hero.x + 1, dungeon) != 0;
@@ -878,14 +890,14 @@ unsafe fn try_passgo_turn(
             return false;
         }
         if b1 {
-            *runch = crate::direction::Direction::West;
+            runch.set(crate::direction::Direction::West);
             *dx = -1;
         } else {
-            *runch = crate::direction::Direction::East;
+            runch.set(crate::direction::Direction::East);
             *dx = 1;
         }
         *dy = 0;
-        draw_turnref(jump);
+        redraw();
         true
     } else {
         false
@@ -903,11 +915,11 @@ pub unsafe fn do_run(
     direction: crate::direction::Direction,
     running: *mut u8,
     after: *mut u8,
-    runch: *mut crate::direction::Direction,
+    runch: &crate::command_dispatch::CommandValue<crate::direction::Direction>,
 ) {
     *running = true as u8;
     *after = false as u8;
-    *runch = direction;
+    runch.set(direction);
 }
 
 /// do_move:
@@ -923,7 +935,7 @@ pub unsafe fn do_move(
     running: *mut u8,
     to_death: *mut u8,
     passgo: &std::sync::atomic::AtomicU8,
-    runch: *mut crate::direction::Direction,
+    runch: &crate::command_dispatch::CommandValue<crate::direction::Direction>,
     oldpos: &crate::dungeon::LampHistory,
     count: &std::sync::atomic::AtomicI32,
     no_command: *mut i32,
@@ -940,6 +952,7 @@ pub unsafe fn do_move(
     e_levels: *const [i32; 21],
     jump: &AtomicU8,
     see_floor: &AtomicU8,
+    door_stop: &AtomicU8,
 ) -> Option<u8> {
     let mut pickup = None;
     let mut next_pos = IVec2 { x: 0, y: 0 };
@@ -1027,7 +1040,7 @@ pub unsafe fn do_move(
         TRAP => {
             let trap = be_trapped(next_pos, dungeon, random, running, count, no_move,
                 no_command, group, has_hit, weap_info, to_death, terse, max_stats,
-                see_floor, jump, firstmove, oldpos);
+                see_floor, jump, firstmove, door_stop, runch, oldpos);
             if trap == TrapType::Door || trap == TrapType::Teleport {
                 return None;
             }
@@ -1041,7 +1054,7 @@ pub unsafe fn do_move(
             if (fl as u8 & F_REAL as u8) == 0 {
                 be_trapped(dungeon.player.pos(), dungeon, random, running, count, no_move,
                     no_command, group, has_hit, weap_info, to_death, terse, max_stats,
-                    see_floor, jump, firstmove, oldpos);
+                    see_floor, jump, firstmove, door_stop, runch, oldpos);
             }
             move_stuff(&mut next_pos, fl, dungeon, random, oldpos);
         }
@@ -1078,6 +1091,77 @@ pub unsafe fn do_move(
 mod tests {
     use super::*;
     use crate::item::arena::{allocated_count, new_item_id, new_object_id};
+
+    #[test]
+    fn passgo_turn_updates_owned_direction_before_reentrant_redraw() {
+        use crate::direction::Direction;
+        for (initial, target) in [(Direction::East, Direction::North),
+            (Direction::West, Direction::South), (Direction::North, Direction::West),
+            (Direction::South, Direction::East)] {
+            let dungeon = Dungeon::empty();
+            let hero = IVec2::new(10, 10);
+            dungeon.player.set_pos(hero);
+            dungeon.player.set_room(Some(0));
+            dungeon.with_level_mut(|level| {
+                level.rooms[0].gone = true;
+                level.map.set(hero + target.delta(), crate::tile::Tile::Door);
+            });
+            let runch = &dungeon.command_state.runch;
+            runch.set(initial);
+            let mut dy = initial.delta().y;
+            let mut dx = initial.delta().x;
+            let running = 1;
+            let passgo = AtomicU8::new(1);
+            let mut calls = 0;
+            unsafe {
+                assert!(try_passgo_turn_with_redraw(&mut dy, &mut dx, &dungeon,
+                    &passgo, &running, runch, || {
+                        calls += 1;
+                        assert_eq!(runch.get(), target);
+                        runch.set(Direction::None);
+                    }));
+            }
+            assert_eq!(calls, 1);
+            assert_eq!(IVec2::new(dx, dy), target.delta());
+            assert_eq!(runch.get(), Direction::None, "callback update must survive redraw");
+            passgo.store(0, Ordering::Relaxed);
+            runch.set(initial);
+            unsafe {
+                assert!(!try_passgo_turn_with_redraw(&mut dy, &mut dx, &dungeon,
+                    &passgo, &running, runch, || panic!("disabled passgo redrew")));
+            }
+            assert_eq!(runch.get(), initial);
+        }
+    }
+
+    #[test]
+    fn passgo_rejects_ambiguous_corridors_and_non_cardinal_directions() {
+        use crate::direction::Direction;
+        let dungeon = Dungeon::empty();
+        let hero = IVec2::new(10, 10);
+        dungeon.player.set_pos(hero);
+        dungeon.player.set_room(Some(0));
+        dungeon.with_level_mut(|level| {
+            level.rooms[0].gone = true;
+            for direction in [Direction::North, Direction::South, Direction::East, Direction::West] {
+                level.map.set(hero + direction.delta(), crate::tile::Tile::Door);
+            }
+        });
+        for direction in [Direction::None, Direction::North, Direction::South, Direction::East,
+            Direction::West, Direction::NorthWest, Direction::NorthEast,
+            Direction::SouthWest, Direction::SouthEast] {
+            dungeon.command_state.runch.set(direction);
+            let mut dy = direction.delta().y;
+            let mut dx = direction.delta().x;
+            unsafe {
+                assert!(!try_passgo_turn_with_redraw(&mut dy, &mut dx, &dungeon,
+                    &AtomicU8::new(1), &1, &dungeon.command_state.runch,
+                    || panic!("ambiguous turn redrew")));
+            }
+            assert_eq!(dungeon.command_state.runch.get(), direction);
+            assert_eq!(IVec2::new(dx, dy), direction.delta());
+        }
+    }
 
     #[test]
     fn movement_history_is_read_after_a_callback_updates_it() {
@@ -1139,7 +1223,7 @@ mod tests {
         let mut running = 0;
         let mut to_death = 0;
         let passgo = AtomicU8::new(0);
-        let mut runch = crate::direction::Direction::None;
+        let runch = &dungeon.command_state.runch;
         let oldpos = dungeon.player.pos();
         let mut no_command = 0;
         let mut has_hit = 0;
@@ -1151,12 +1235,12 @@ mod tests {
             let result = do_move(-100, -100, &dungeon, &mut random,
                 firstmove, &raw mut no_move, &raw mut after,
                 &raw mut running, &raw mut to_death, &passgo,
-                &raw mut runch, &dungeon.lamp_history, &dungeon.command_state.count,
+                runch, &dungeon.lamp_history, &dungeon.command_state.count,
                 &raw mut no_command, &dungeon.group, &raw mut has_hit,
                 &raw const crate::game::globals::weap_info, &terse,
                 &dungeon.player.max_stats, &dungeon.player.quiet,
                 &raw mut kamikaze, &raw mut vf_hit, &fight_flush,
-                &raw mut crate::game::globals::monsters, &crate::game::globals::e_levels, dungeon.jump_atomic(), dungeon.see_floor_atomic());
+                &raw mut crate::game::globals::monsters, &crate::game::globals::e_levels, dungeon.jump_atomic(), dungeon.see_floor_atomic(), &dungeon.command_state.door_stop);
             assert_eq!(result, None);
         }
         assert_eq!(after, 0);
@@ -1219,14 +1303,15 @@ mod tests {
         let maximum = std::sync::RwLock::new(Stats::default());
         let mut running = 0;
         let mut after = 1;
-        let mut direction = crate::direction::Direction::West;
+        let direction = &first.command_state.runch;
+        direction.set(crate::direction::Direction::West);
         unsafe {
-            do_run(crate::direction::Direction::North, &raw mut running, &raw mut after, &raw mut direction);
+            do_run(crate::direction::Direction::North, &raw mut running, &raw mut after, direction);
             chg_str(30, &first, &maximum);
         }
         assert_eq!(running, 1);
         assert_eq!(after, 0);
-        assert!(direction == crate::direction::Direction::North);
+        assert_eq!(direction.get(), crate::direction::Direction::North);
         assert_eq!(first.player.stats().strength, 31);
         assert_eq!(maximum.read().unwrap().strength, 31);
         assert_eq!(second.player.stats().strength, 19);

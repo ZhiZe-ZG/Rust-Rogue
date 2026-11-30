@@ -3,6 +3,8 @@
 //! Ported from `src/c/options.c` to Rust.
 
 use crate::draw::{erase_lamp, look};
+use crate::command_dispatch::CommandValue;
+use crate::direction::Direction;
 use crate::ui::input::{readchar, wait_for, ERASE_KEY, KILL_KEY};
 use crate::ui::output;
 use glam::IVec2;
@@ -107,7 +109,7 @@ pub struct OPTION {
     o_target: OptTarget,
     o_str: StrTarget,
     o_putfunc: unsafe fn(&OPTION, &AtomicI32, &AtomicU8, &AtomicU8, &AtomicU8, &LampHistory, Option<&RwLock<String>>),
-    o_getfunc: unsafe fn(&OPTION, &AtomicI32, &AtomicU8, &AtomicU8, &AtomicU8, &LampHistory, Option<&RwLock<String>>) -> i32,
+    o_getfunc: unsafe fn(&OPTION, &AtomicI32, &AtomicU8, &AtomicU8, &AtomicU8, &AtomicU8, &CommandValue<Direction>, &LampHistory, Option<&RwLock<String>>) -> i32,
 }
 
 use crate::game::globals::after;
@@ -224,6 +226,11 @@ unsafe fn pr_optname_slot(op: &OPTION) {
 }
 
 pub unsafe fn option() {
+    let state = &crate::dungeon::DUNGEON.command_state;
+    option_with_run_control(&state.door_stop, &state.runch);
+}
+
+pub(crate) unsafe fn option_with_run_control(door_stop: &AtomicU8, runch: &CommandValue<Direction>) {
     let dungeon = &crate::dungeon::DUNGEON;
     let string_for = |item: &OPTION| item.o_str.storage(dungeon.whoami_storage(), dungeon.fruit_storage(), dungeon.file_name_storage());
     let flag_for = |item: &OPTION| item.o_target.bool_flag().unwrap_or(BoolFlag::Tombstone).atomic(
@@ -243,7 +250,7 @@ pub unsafe fn option() {
     for index in 0..optlist.len() {
         let item = &optlist[index];
         pr_optname_slot(item);
-        retval = (item.o_getfunc)(item, inventory_index, flag_for(item), dungeon.jump_atomic(), &dungeon.command_state.firstmove, &dungeon.lamp_history, string_for(item));
+        retval = (item.o_getfunc)(item, inventory_index, flag_for(item), dungeon.jump_atomic(), &dungeon.command_state.firstmove, door_stop, runch, &dungeon.lamp_history, string_for(item));
         if retval == QUIT {
             break;
         }
@@ -280,7 +287,7 @@ unsafe fn put_inv_t(_op: &OPTION, inventory_index: &AtomicI32, _flag: &AtomicU8,
     }
 }
 
-unsafe fn get_bool(op: &OPTION, _inventory_index: &AtomicI32, flag: &AtomicU8, _jump: &AtomicU8, _firstmove: &AtomicU8, _history: &LampHistory, _string: Option<&RwLock<String>>) -> i32 {
+unsafe fn get_bool(op: &OPTION, _inventory_index: &AtomicI32, flag: &AtomicU8, _jump: &AtomicU8, _firstmove: &AtomicU8, _door_stop: &AtomicU8, _runch: &CommandValue<Direction>, _history: &LampHistory, _string: Option<&RwLock<String>>) -> i32 {
     let Some(_) = op.o_target.bool_flag() else {
         return NORM;
     };
@@ -306,14 +313,14 @@ unsafe fn get_bool(op: &OPTION, _inventory_index: &AtomicI32, flag: &AtomicU8, _
     NORM
 }
 
-unsafe fn get_sf(op: &OPTION, inventory_index: &AtomicI32, flag: &AtomicU8, jump: &AtomicU8, firstmove: &AtomicU8, history: &LampHistory, string: Option<&RwLock<String>>) -> i32 {
+unsafe fn get_sf(op: &OPTION, inventory_index: &AtomicI32, flag: &AtomicU8, jump: &AtomicU8, firstmove: &AtomicU8, door_stop: &AtomicU8, runch: &CommandValue<Direction>, history: &LampHistory, string: Option<&RwLock<String>>) -> i32 {
     let Some(_) = op.o_target.bool_flag() else {
         return NORM;
     };
     edit_floor_visibility(flag,
-        || get_bool(op, inventory_index, flag, jump, firstmove, history, string),
+        || get_bool(op, inventory_index, flag, jump, firstmove, door_stop, runch, history, string),
         |was_sf| erase_lamp(hero_pos(), proom_ptr(), was_sf),
-        || look(false as u8, &mut crate::rnd::RNG.lock().unwrap(), flag, jump, firstmove, history))
+        || look(false as u8, &mut crate::rnd::RNG.lock().unwrap(), flag, jump, firstmove, door_stop, runch, history))
 }
 
 /// Input callbacks run without any owner lock; visibility stays off while erasing.
@@ -399,7 +406,7 @@ pub unsafe fn read_line(initial: &str) -> Option<String> {
 
 /// Read a line of text and store it in the option's
 /// target. Returns the legacy `get_str` status code.
-pub unsafe fn get_str(op: &OPTION, _inventory_index: &AtomicI32, _flag: &AtomicU8, _jump: &AtomicU8, _firstmove: &AtomicU8, _history: &LampHistory, string: Option<&RwLock<String>>) -> i32 {
+pub unsafe fn get_str(op: &OPTION, _inventory_index: &AtomicI32, _flag: &AtomicU8, _jump: &AtomicU8, _firstmove: &AtomicU8, _door_stop: &AtomicU8, _runch: &CommandValue<Direction>, _history: &LampHistory, string: Option<&RwLock<String>>) -> i32 {
     edit_string(op.o_str, string, |initial| read_line(initial))
 }
 
@@ -414,7 +421,7 @@ fn edit_string(target: StrTarget, string: Option<&RwLock<String>>, read: impl Fn
     }
 }
 
-unsafe fn get_inv_t(_op: &OPTION, inventory_index: &AtomicI32, _flag: &AtomicU8, _jump: &AtomicU8, _firstmove: &AtomicU8, _history: &LampHistory, _string: Option<&RwLock<String>>) -> i32 {
+unsafe fn get_inv_t(_op: &OPTION, inventory_index: &AtomicI32, _flag: &AtomicU8, _jump: &AtomicU8, _firstmove: &AtomicU8, _door_stop: &AtomicU8, _runch: &CommandValue<Direction>, _history: &LampHistory, _string: Option<&RwLock<String>>) -> i32 {
     let mut bad = true;
 
     let origin = crate::ui::terminal::UI.cursor_pos();

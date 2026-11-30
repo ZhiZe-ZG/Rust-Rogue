@@ -92,14 +92,12 @@ The remaining mutable game-state bucket is in [src/game/globals.rs](src/game/glo
 
 - `ALLSCORE`: immutable constant enabling the standard all-scores display mode.
 - `after`: toggles the post-move/status phase used by the command loop.
-- `door_stop`: stops movement when a door is encountered.
 - `has_hit`: tracks a pending abbreviated combat message so subsequent output can append to or finish it; it is not the attack-success result.
 - `kamikaze`: enables the special kamikaze behavior.
 - `running`: whether the player is in a running movement state.
 - `terse`: immutable constant set to `0`; output is always verbose, not runtime-configurable.
 - `to_death`: controls repeated fighting, not whether the player is dead.
 - `master_mode_enabled`: immutable constant set to `1`, enabling the master-mode debugging gate.
-- `runch`: current running direction, represented by `Direction`.
 
 #### Player / inventory / progress state
 
@@ -140,7 +138,9 @@ The current owners and other module-local statics outside the main globals modul
 `UiState` also owns the atomic pagination cursor `mpos` and message flags `msg_esc` (allow pagination escape), `save_msg` (remember messages, enabled by default), `lower_msg` (suppress initial capitalization), and `stat_msg` (show status in the message area). Its mutex-protected `huh` history and `prbuf` compatibility scratch buffer replace `HUH` and `PRBUF`. String accessors return copies and release locks before input or output callbacks. Existing snapshot fields remain unchanged and restore into this UI-owned state.
 - Exit-request atomics in [src/startup.rs](src/startup.rs) and the rendered-level cache in [src/daemon.rs](src/daemon.rs).
 
-`CommandState` in [src/command_dispatch.rs](src/command_dispatch.rs) belongs to `Dungeon` and is passed into dispatch and direction input. It owns `again`, `firstmove`, `count`, `last_comm`, `last_dir`, `last_pick`, their `l_last_*` history, and `move_on`. Its repeat/run command fields and new-count flag replace the old `COUNTCH`, `DIRECTION`, and `NEWCOUNT` statics. `CommandValue` locks are released after each read/write, never retained across callbacks. The `Command` and `Direction` enums replace untyped command/direction bytes in gameplay state. Quit handling receives its command-versus-interrupt origin explicitly rather than using `q_comm`.
+`CommandState` in [src/command_dispatch.rs](src/command_dispatch.rs) belongs to `Dungeon` and is passed into dispatch and direction input. It owns `again`, `firstmove`, `door_stop`, `runch`, `count`, `last_comm`, `last_dir`, `last_pick`, their `l_last_*` history, and `move_on`. Its repeat/run command fields and new-count flag replace the old `COUNTCH`, `DIRECTION`, and `NEWCOUNT` statics. `CommandValue` locks are released after each read/write, never retained across callbacks. The `Command` and `Direction` enums replace untyped command/direction bytes in gameplay state. Quit handling receives its command-versus-interrupt origin explicitly rather than using `q_comm`.
+
+Run-control helpers receive `door_stop` as an individual shared atomic and `runch` as a shared `CommandValue<Direction>`, not raw pointers or a new context object. Drawing reads these values live at the original run-stop checks. Corridor turning updates the active direction before redrawing and releases its lock first; the active direction remains distinct from remembered commands and direction history. Run-prefix blind behavior and look-before-reset ordering are unchanged. The existing `door_stop: bool` and `runch: Direction` snapshot fields remain live, with unchanged names, types, and save header. Only their storage owner has changed; the former mutable-static Rust APIs are removed.
 
 Former chase-coordinate, name-buffer, random-move return, and material-use scratch globals are no longer separate process-wide owners. `STATLIST` and `VERSION` in [src/vers.rs](src/vers.rs) and the weapon initializer table `INIT_DAM` in [src/item/weapons.rs](src/item/weapons.rs) are immutable constants, not mutable globals.
 

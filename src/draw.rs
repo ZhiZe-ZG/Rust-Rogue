@@ -65,7 +65,7 @@ const LAMPDIST: i32 = 3;
 // ─── Process-wide flags read by the draw loop ────────────────────────────────
 
 use crate::game::globals::{
-    after, door_stop, runch, running,
+    after, running,
 };
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -403,7 +403,7 @@ pub unsafe fn add_pass() {
 /// look:
 /// This routine actually draws the screen. Called with `wakeup` true to
 /// wake monsters that the hero can now see.
-pub unsafe fn look(wakeup: u8, random: &mut Random, see_floor: &AtomicU8, jump: &AtomicU8, firstmove: &AtomicU8, history: &LampHistory) {
+pub unsafe fn look(wakeup: u8, random: &mut Random, see_floor: &AtomicU8, jump: &AtomicU8, firstmove: &AtomicU8, door_stop: &AtomicU8, runch: &crate::command_dispatch::CommandValue<crate::direction::Direction>, history: &LampHistory) {
     let mut ch: i32;
     let mut ey: i32;
     let mut ex: i32;
@@ -422,7 +422,7 @@ pub unsafe fn look(wakeup: u8, random: &mut Random, see_floor: &AtomicU8, jump: 
     ex = hero.x + 1;
     sx = hero.x - 1;
     sy = hero.y - 1;
-    if door_stop != 0 && firstmove.load(Ordering::Relaxed) == 0 && running != 0 {
+    if door_stop.load(Ordering::Relaxed) != 0 && firstmove.load(Ordering::Relaxed) == 0 && running != 0 {
         sumhero = hero.y + hero.x;
         diffhero = hero.y - hero.x;
     }
@@ -479,7 +479,7 @@ pub unsafe fn look(wakeup: u8, random: &mut Random, see_floor: &AtomicU8, jump: 
                         })
                         .unwrap_or(false);
                     if player_has(MonsterFlags::SEEMONST) && invis {
-                        if door_stop != 0 && firstmove.load(Ordering::Relaxed) == 0 {
+                        if door_stop.load(Ordering::Relaxed) != 0 && firstmove.load(Ordering::Relaxed) == 0 {
                             running = false as u8;
                         }
                         continue;
@@ -528,29 +528,29 @@ pub unsafe fn look(wakeup: u8, random: &mut Random, see_floor: &AtomicU8, jump: 
                 crate::ui::terminal::UI.write_glyph((ch as u8) as char);
             }
 
-            if door_stop != 0 && firstmove.load(Ordering::Relaxed) == 0 && running != 0 {
-                if runch == crate::direction::Direction::West && x == ex {
+            if door_stop.load(Ordering::Relaxed) != 0 && firstmove.load(Ordering::Relaxed) == 0 && running != 0 {
+                if runch.get() == crate::direction::Direction::West && x == ex {
                     continue;
                 }
-                if runch == crate::direction::Direction::South && y == sy {
+                if runch.get() == crate::direction::Direction::South && y == sy {
                     continue;
                 }
-                if runch == crate::direction::Direction::North && y == ey {
+                if runch.get() == crate::direction::Direction::North && y == ey {
                     continue;
                 }
-                if runch == crate::direction::Direction::East && x == sx {
+                if runch.get() == crate::direction::Direction::East && x == sx {
                     continue;
                 }
-                if runch == crate::direction::Direction::NorthWest && (y + x) - sumhero >= 1 {
+                if runch.get() == crate::direction::Direction::NorthWest && (y + x) - sumhero >= 1 {
                     continue;
                 }
-                if runch == crate::direction::Direction::NorthEast && (y - x) - diffhero >= 1 {
+                if runch.get() == crate::direction::Direction::NorthEast && (y - x) - diffhero >= 1 {
                     continue;
                 }
-                if runch == crate::direction::Direction::SouthEast && (y + x) - sumhero <= -1 {
+                if runch.get() == crate::direction::Direction::SouthEast && (y + x) - sumhero <= -1 {
                     continue;
                 }
-                if runch == crate::direction::Direction::SouthWest && (y - x) - diffhero <= -1 {
+                if runch.get() == crate::direction::Direction::SouthWest && (y - x) - diffhero <= -1 {
                     continue;
                 }
 
@@ -574,11 +574,37 @@ pub unsafe fn look(wakeup: u8, random: &mut Random, see_floor: &AtomicU8, jump: 
         }
     }
 
-    if door_stop != 0 && firstmove.load(Ordering::Relaxed) == 0 && passcount > 1 {
+    if stop_at_intersection(door_stop, firstmove, passcount) {
         running = false as u8;
     }
     if running == 0 || jump.load(Ordering::Relaxed) == 0 {
         crate::ui::terminal::UI.write_glyph_at(IVec2::new(hero.x, hero.y), '@');
+    }
+}
+
+fn stop_at_intersection(door_stop: &AtomicU8, firstmove: &AtomicU8, passcount: i32) -> bool {
+    door_stop.load(Ordering::Relaxed) != 0
+        && firstmove.load(Ordering::Relaxed) == 0 && passcount > 1
+}
+
+#[cfg(test)]
+mod run_stop_tests {
+    use super::*;
+
+    #[test]
+    fn intersection_stop_uses_live_supplied_flags_after_first_move() {
+        let state = crate::command_dispatch::CommandState::new();
+        let other = crate::command_dispatch::CommandState::new();
+        assert!(!stop_at_intersection(&state.door_stop, &state.firstmove, 2));
+        state.door_stop.store(1, Ordering::Relaxed);
+        state.firstmove.store(1, Ordering::Relaxed);
+        assert!(!stop_at_intersection(&state.door_stop, &state.firstmove, 2));
+        state.firstmove.store(0, Ordering::Relaxed);
+        assert!(!stop_at_intersection(&state.door_stop, &state.firstmove, 1));
+        assert!(stop_at_intersection(&state.door_stop, &state.firstmove, 2));
+        assert!(!stop_at_intersection(&other.door_stop, &other.firstmove, 2));
+        state.door_stop.store(0, Ordering::Relaxed);
+        assert!(!stop_at_intersection(&state.door_stop, &state.firstmove, 2));
     }
 }
 

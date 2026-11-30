@@ -69,7 +69,7 @@ pub unsafe fn ring_effects(random: &mut Random) {
             Some(RingType::Teleport) => {
                 if random.rnd(50) == 0
                 {
-                    crate::wizard::teleport(random, DUNGEON.see_floor_atomic(), DUNGEON.jump_atomic(), &DUNGEON.command_state.firstmove, &DUNGEON.lamp_history);
+                    crate::wizard::teleport(random, DUNGEON.see_floor_atomic(), DUNGEON.jump_atomic(), &DUNGEON.command_state.firstmove, &DUNGEON.command_state.door_stop, &DUNGEON.command_state.runch, &DUNGEON.lamp_history);
                 }
             }
             _ => {}

@@ -2,7 +2,9 @@
 //!
 //! Ported from `src/c/potions.c` to Rust.
 use crate::command::Command;
+use crate::command_dispatch::CommandValue;
 use crate::direction::Direction;
+use std::sync::atomic::AtomicU8;
 use crate::rnd::Random;
 
 use crate::daemon::{fuse, lengthen, start_daemon, Daemon};
@@ -142,6 +144,8 @@ unsafe fn do_pot_impl(
     dungeon: &Dungeon,
     pot_info: *mut [ObjInfo],
     fruit: &str,
+    door_stop: &AtomicU8,
+    runch: &CommandValue<Direction>,
 ) {
     let (flags, daemon, base_time, high_msg, straight_msg): (
         MonsterFlags,
@@ -204,7 +208,7 @@ unsafe fn do_pot_impl(
     if !player_has(flags, dungeon) {
         dungeon.player.add_flag(flags);
         fuse(daemon, 0, t, AFTER);
-        look(false as u8, random, dungeon.see_floor_atomic(), dungeon.jump_atomic(), &dungeon.command_state.firstmove, &dungeon.lamp_history);
+        look(false as u8, random, dungeon.see_floor_atomic(), dungeon.jump_atomic(), &dungeon.command_state.firstmove, door_stop, runch, &dungeon.lamp_history);
     } else {
         lengthen(daemon, t);
     }
@@ -253,6 +257,8 @@ pub(crate) unsafe fn quaff(
     weap_info: &[ObjInfo],
     ws_info: &[ObjInfo],
     max_stats: &std::sync::RwLock<Stats>,
+    door_stop: &AtomicU8,
+    runch: &CommandValue<Direction>,
 ) {
     // Input/output can reenter metadata updates. Borrow an owned snapshot for
     // naming rather than the mutable potion table across those callbacks.
@@ -286,7 +292,7 @@ pub(crate) unsafe fn quaff(
 
     let potion = PotionType::from_raw(o_which);
     match potion {
-        PotionType::Confuse => do_pot_impl(PotionType::Confuse, !trip, random, dungeon, pot_info, fruit),
+        PotionType::Confuse => do_pot_impl(PotionType::Confuse, !trip, random, dungeon, pot_info, fruit, door_stop, runch),
         PotionType::Poison => {
             (&mut *pot_info)[PotionType::Poison.index()].oi_know = true;
             if dungeon.player.wearing_ring(RingType::SustainStrength) {
@@ -379,11 +385,11 @@ pub(crate) unsafe fn quaff(
                 start_daemon(Daemon::Visuals, 0, BEFORE);
                 dungeon.set_seen_stairs(seen_stairs(dungeon) != 0);
             }
-            do_pot_impl(PotionType::Lsd, true, random, dungeon, pot_info, fruit);
+            do_pot_impl(PotionType::Lsd, true, random, dungeon, pot_info, fruit, door_stop, runch);
         }
         PotionType::SeeInvisible => {
             show = player_has(MonsterFlags::CANSEE, dungeon);
-            do_pot_impl(PotionType::SeeInvisible, false, random, dungeon, pot_info, fruit);
+            do_pot_impl(PotionType::SeeInvisible, false, random, dungeon, pot_info, fruit, door_stop, runch);
             if !show {
                 invis_on(dungeon);
             }
@@ -448,8 +454,8 @@ pub(crate) unsafe fn quaff(
             });
             msg_str("hey, this tastes great.  It make you feel warm all over");
         }
-        PotionType::Blind => do_pot_impl(PotionType::Blind, true, random, dungeon, pot_info, fruit),
-        PotionType::Levitate => do_pot_impl(PotionType::Levitate, true, random, dungeon, pot_info, fruit),
+        PotionType::Blind => do_pot_impl(PotionType::Blind, true, random, dungeon, pot_info, fruit, door_stop, runch),
+        PotionType::Levitate => do_pot_impl(PotionType::Levitate, true, random, dungeon, pot_info, fruit, door_stop, runch),
     }
 
     // `call_it` retains its argument across input. Never lend it an exclusive
@@ -614,8 +620,10 @@ unsafe fn do_pot(
     dungeon: &Dungeon,
     pot_info: *mut [ObjInfo],
     fruit: &str,
+    door_stop: &AtomicU8,
+    runch: &CommandValue<Direction>,
 ) {
-    do_pot_impl(PotionType::from_raw(type_id), knowit, random, dungeon, pot_info, fruit);
+    do_pot_impl(PotionType::from_raw(type_id), knowit, random, dungeon, pot_info, fruit, door_stop, runch);
 }
 
 #[cfg(test)]

@@ -23,7 +23,7 @@ use crate::item::things::{drop, inv_name_id};
 use crate::item::weapons::{init_weapon, missile, wield};
 use crate::dungeon::DUNGEON;
 use crate::misc::{eat, get_dir};
-use crate::options::{option, read_line};
+use crate::options::read_line;
 use crate::rip::total_winner;
 use crate::rnd::{Random, RNG};
 use crate::save::save_game;
@@ -73,6 +73,8 @@ impl<T: Copy> CommandValue<T> {
 /// Dungeon-owned command history and transient repeat state.
 pub struct CommandState {
     pub firstmove: AtomicU8,
+    pub door_stop: AtomicU8,
+    pub runch: CommandValue<Direction>,
     pub again: AtomicU8,
     pub count: AtomicI32,
     pub move_on: CommandValue<bool>,
@@ -91,6 +93,8 @@ impl CommandState {
     pub const fn new() -> Self {
         Self {
             firstmove: AtomicU8::new(0),
+            door_stop: AtomicU8::new(0),
+            runch: CommandValue::new(Direction::None),
             again: AtomicU8::new(0),
             count: AtomicI32::new(0),
             move_on: CommandValue::new(false),
@@ -147,9 +151,9 @@ impl Default for CommandState {
     }
 }
 
-unsafe fn begin_run_prefix(firstmove: &AtomicU8, stop_at_door: *mut u8, blind: bool) {
+fn begin_run_prefix(firstmove: &AtomicU8, stop_at_door: &AtomicU8, blind: bool) {
     if !blind {
-        *stop_at_door = 1;
+        stop_at_door.store(1, Ordering::Relaxed);
         firstmove.store(1, Ordering::Relaxed);
     }
 }
@@ -159,9 +163,9 @@ unsafe fn begin_run_prefix(firstmove: &AtomicU8, stop_at_door: *mut u8, blind: b
 use crate::game::globals::{
     e_levels,
     monsters, no_move, vf_hit,
-    after, door_stop, has_hit,
+    after, has_hit,
     kamikaze, max_hit, no_command,
-    runch, running, terse, to_death,
+    running, terse, to_death,
 };
 
 // ─── Extern C functions called from this module ───────────────────────────────
@@ -189,9 +193,9 @@ fn cstr_at(s: &str) -> String {
 /// command:
 /// Process the user commands.
 ///
-/// Uses globals: player, has_hit, running, door_stop,
+/// Uses globals: player, has_hit, running,
 /// purse, hero, jump, after, no_command,
-/// runch, to_death, lvl_obj,
+/// to_death, lvl_obj,
 /// terse, mlist (via moat), max_hit, mp/t_flags (via to_death),
 /// release, amulet, level, seenstairs,
 /// tr_name, inpack, food_left, equipment.
@@ -217,14 +221,14 @@ pub(crate) unsafe fn do_command(command_state: &CommandState) {
         // phase, so let the UI repaint a changed level before look/input.
         crate::daemon::Daemon::UiRender.run(0, &mut RNG.lock().unwrap());
         if has_hit != 0 {
-            look(false as u8, &mut RNG.lock().unwrap(), DUNGEON.see_floor_atomic(), DUNGEON.jump_atomic(), &command_state.firstmove, &DUNGEON.lamp_history);
+            look(false as u8, &mut RNG.lock().unwrap(), DUNGEON.see_floor_atomic(), DUNGEON.jump_atomic(), &command_state.firstmove, &command_state.door_stop, &command_state.runch, &DUNGEON.lamp_history);
             endmsg();
             has_hit = false as u8;
         }
 
-        look(true as u8, &mut RNG.lock().unwrap(), DUNGEON.see_floor_atomic(), DUNGEON.jump_atomic(), &command_state.firstmove, &DUNGEON.lamp_history);
+        look(true as u8, &mut RNG.lock().unwrap(), DUNGEON.see_floor_atomic(), DUNGEON.jump_atomic(), &command_state.firstmove, &command_state.door_stop, &command_state.runch, &DUNGEON.lamp_history);
         if running == 0 {
-            door_stop = false as u8;
+            command_state.door_stop.store(0, Ordering::Relaxed);
         }
         crate::daemon::Daemon::UiRender.run(0, &mut RNG.lock().unwrap());
         let hero = hero_pos();
@@ -312,7 +316,7 @@ pub(crate) unsafe fn do_command(command_state: &CommandState) {
                             movement_delta.y, movement_delta.x, &DUNGEON,
                             &mut RNG.lock().unwrap(), &command_state.firstmove, &raw mut no_move,
                             &raw mut after, &raw mut running, &raw mut to_death,
-                            DUNGEON.passgo_atomic(), &raw mut runch, &DUNGEON.lamp_history,
+                            DUNGEON.passgo_atomic(), &command_state.runch, &DUNGEON.lamp_history,
                             &command_state.count, &raw mut no_command,
                             &DUNGEON.group, &raw mut has_hit, &raw const weap_info,
                             &terse, &DUNGEON.player.max_stats, &DUNGEON.player.quiet,
@@ -320,13 +324,14 @@ pub(crate) unsafe fn do_command(command_state: &CommandState) {
                             &raw mut monsters, &e_levels,
                             DUNGEON.jump_atomic(),
                             DUNGEON.see_floor_atomic(),
+                            &command_state.door_stop,
                         );
                     }
                     Command::Run(direction) => do_run(
-                        direction, &raw mut running, &raw mut after, &raw mut runch,
+                        direction, &raw mut running, &raw mut after, &command_state.runch,
                     ),
                     Command::RunPrefix(direction) => {
-                        begin_run_prefix(&command_state.firstmove, &raw mut door_stop, player_has(MonsterFlags::BLIND));
+                        begin_run_prefix(&command_state.firstmove, &command_state.door_stop, player_has(MonsterFlags::BLIND));
                         command = if command_state.count.load(Ordering::Relaxed) != 0 && !command_state.new_count.get() {
                             command_state.run_command.get()
                         } else {
@@ -366,7 +371,7 @@ pub(crate) unsafe fn do_command(command_state: &CommandState) {
                                         }
                                     });
                                 }
-                                runch = choice.direction;
+                                command_state.runch.set(choice.direction);
                                 command = Command::Move(choice.direction);
                                 continue 'dispatch;
                             }
@@ -415,7 +420,8 @@ pub(crate) unsafe fn do_command(command_state: &CommandState) {
                             &command_state.last_dir, &command_state.last_pick, &crate::ui::terminal::UI.mpos,
                             &crate::ui::terminal::UI.msg_esc, &DUNGEON.player.pack_used,
                             true, &arm_names, &ring_names, &scr_names,
-                            &weap_names, &ws_names, &DUNGEON.player.max_stats);
+                            &weap_names, &ws_names, &DUNGEON.player.max_stats,
+                            &command_state.door_stop, &command_state.runch);
                     }
                     Command::Quit => {
                         after = false as u8;
@@ -448,7 +454,8 @@ pub(crate) unsafe fn do_command(command_state: &CommandState) {
                         &command_state.last_comm, &command_state.last_dir, &command_state.last_pick,
                         &crate::ui::terminal::UI.mpos, &crate::ui::terminal::UI.msg_esc,
                         &DUNGEON.player.pack_used, true, &arm_names, &pot_names,
-                        &ring_names, &ws_names, &raw const monsters),
+                        &ring_names, &ws_names, &raw const monsters,
+                        &command_state.door_stop, &command_state.runch),
                     Command::Eat => eat(),
                     Command::Wield => wield(&mut RNG.lock().unwrap(), &DUNGEON, terse,
                         &raw mut after, command_state.again.load(Ordering::Relaxed), command_state.l_last_comm.get(), command_state.l_last_dir.get(), command_state.l_last_pick.get(),
@@ -474,7 +481,7 @@ pub(crate) unsafe fn do_command(command_state: &CommandState) {
                         terse, &crate::ui::terminal::UI.mpos, true, &arm_names, &pot_names,
                         &ring_names, &scr_names, &weap_names, &ws_names, &DUNGEON.player.max_stats),
                     Command::Options => {
-                        option();
+                        crate::options::option_with_run_control(&command_state.door_stop, &command_state.runch);
                         after = false as u8;
                     }
                     Command::Call => {
@@ -497,7 +504,7 @@ pub(crate) unsafe fn do_command(command_state: &CommandState) {
                         after = false as u8;
                         identify();
                     }
-                    Command::Search => search(&mut RNG.lock().unwrap()),
+                    Command::Search => search_with_run_control(&mut RNG.lock().unwrap(), &command_state.door_stop, &command_state.runch),
                     Command::Zap => {
                         if let Some(choice) = get_dir(command_state) {
                             do_zap(&mut RNG.lock().unwrap(), &DUNGEON,
@@ -588,7 +595,7 @@ pub(crate) unsafe fn do_command(command_state: &CommandState) {
                         }
                     }
                     Command::Escape => {
-                        door_stop = false as u8;
+                        command_state.door_stop.store(0, Ordering::Relaxed);
                         command_state.cancel_repetition();
                         after = false as u8;
                     }
@@ -659,7 +666,7 @@ pub(crate) unsafe fn do_command(command_state: &CommandState) {
                                     DUNGEON.new_level();
                                 }
                                 Command::WizardMap => show_map(),
-                                Command::WizardTeleport => teleport(&mut RNG.lock().unwrap(), DUNGEON.see_floor_atomic(), DUNGEON.jump_atomic(), &command_state.firstmove, &DUNGEON.lamp_history),
+                                Command::WizardTeleport => teleport(&mut RNG.lock().unwrap(), DUNGEON.see_floor_atomic(), DUNGEON.jump_atomic(), &command_state.firstmove, &command_state.door_stop, &command_state.runch, &DUNGEON.lamp_history),
                                 Command::WizardFood => {
                                     msg_str(&format!("food left: {}", DUNGEON.player.food_left.load(Ordering::Relaxed)));
                                 }
@@ -753,7 +760,7 @@ pub(crate) unsafe fn do_command(command_state: &CommandState) {
                 &ring_names, &scr_names, &weap_names, &ws_names);
         }
         if running == 0 {
-            door_stop = false as u8;
+            command_state.door_stop.store(0, Ordering::Relaxed);
         }
         if after == 0 {
             ntimes += 1;
@@ -778,7 +785,7 @@ unsafe fn read_command(command_state: &CommandState) -> (Command, bool) {
 
     let fresh_input = running == 0 && to_death == 0
         && command_state.count.load(Ordering::Relaxed) == 0;
-    let mut command = command_state.next_command(running != 0 || to_death != 0, runch, || {
+    let mut command = command_state.next_command(running != 0 || to_death != 0, command_state.runch.get(), || {
         Command::from_key_event(crate::ui::input::read_key_event())
     });
     if fresh_input && crate::ui::terminal::UI.get_mpos() != 0 {
@@ -818,17 +825,22 @@ mod command_loop_tests {
         use super::*;
         let first = CommandState::new();
         let second = CommandState::new();
-        let mut stop_at_door = 0;
+        let stop_at_door = &first.door_stop;
         assert_eq!(first.firstmove.load(Ordering::Relaxed), 0);
-        unsafe { begin_run_prefix(&first.firstmove, &raw mut stop_at_door, false); }
+        begin_run_prefix(&first.firstmove, stop_at_door, false);
         assert_eq!(first.firstmove.load(Ordering::Relaxed), 1);
-        assert_eq!(stop_at_door, 1);
+        assert_eq!(stop_at_door.load(Ordering::Relaxed), 1);
         assert_eq!(second.firstmove.load(Ordering::Relaxed), 0);
         first.firstmove.store(0, Ordering::Relaxed);
-        stop_at_door = 0;
-        unsafe { begin_run_prefix(&first.firstmove, &raw mut stop_at_door, true); }
+        stop_at_door.store(0, Ordering::Relaxed);
+        begin_run_prefix(&first.firstmove, stop_at_door, true);
         assert_eq!(first.firstmove.load(Ordering::Relaxed), 0);
-        assert_eq!(stop_at_door, 0);
+        assert_eq!(stop_at_door.load(Ordering::Relaxed), 0);
+        first.firstmove.store(1, Ordering::Relaxed);
+        stop_at_door.store(1, Ordering::Relaxed);
+        begin_run_prefix(&first.firstmove, stop_at_door, true);
+        assert_eq!(first.firstmove.load(Ordering::Relaxed), 1);
+        assert_eq!(stop_at_door.load(Ordering::Relaxed), 1);
     }
     use super::{initial_move_budget, CommandState, CommandValue};
     use crate::command::Command;
@@ -866,6 +878,8 @@ mod command_loop_tests {
     fn command_state_constructors_start_with_empty_history() {
         const INITIAL: CommandState = CommandState::new();
         for state in [INITIAL, CommandState::default()] {
+            assert_eq!(state.door_stop.load(Ordering::Relaxed), 0);
+            assert_eq!(state.runch.get(), Direction::None);
             assert_eq!(state.again.load(Ordering::Relaxed), 0);
             assert_eq!(state.count.load(Ordering::Relaxed), 0);
             assert!(!state.move_on.get());
@@ -879,6 +893,29 @@ mod command_loop_tests {
             assert_eq!(state.run_command.get(), Command::UnknownKey);
             assert!(!state.new_count.get());
         }
+    }
+
+    #[test]
+    fn owned_run_direction_drives_automatic_commands_without_changing_history() {
+        let state = CommandState::new();
+        let other = CommandState::new();
+        let mut running = 0;
+        let mut after = 1;
+        state.last_dir.set(Direction::West);
+        state.run_command.set(Command::Run(Direction::East));
+        for direction in [Direction::North, Direction::SouthWest, Direction::None] {
+            unsafe { crate::entity::player::do_run(direction, &mut running, &mut after, &state.runch); }
+            assert_eq!(running, 1);
+            assert_eq!(after, 0);
+            assert_eq!(state.next_command(true, state.runch.get(), || panic!("automatic run read input")),
+                Command::Move(direction));
+        }
+        state.door_stop.store(1, Ordering::Relaxed);
+        assert_eq!(other.door_stop.load(Ordering::Relaxed), 0);
+        assert_eq!(other.runch.get(), Direction::None);
+        assert_eq!(state.last_dir.get(), Direction::West);
+        assert_eq!(state.run_command.get(), Command::Run(Direction::East));
+        assert!(state.runch.0.try_lock().is_ok());
     }
 
     #[test]
@@ -1020,6 +1057,10 @@ pub unsafe fn illcom(command: Command) {
 /// Uses dungeon-owned repeat count and globals: hero, player, places (via chat/flat), running,
 /// terse, tr_name.
 pub unsafe fn search(random: &mut Random) {
+    search_with_run_control(random, &DUNGEON.command_state.door_stop, &DUNGEON.command_state.runch);
+}
+
+unsafe fn search_with_run_control(random: &mut Random, door_stop: &AtomicU8, runch: &CommandValue<Direction>) {
     let hero = hero_pos();
     let ey = hero.y + 1;
     let ex = hero.x + 1;
@@ -1097,7 +1138,7 @@ pub unsafe fn search(random: &mut Random) {
     }
 
     if found {
-        look(false as u8, random, DUNGEON.see_floor_atomic(), DUNGEON.jump_atomic(), &DUNGEON.command_state.firstmove, &DUNGEON.lamp_history);
+        look(false as u8, random, DUNGEON.see_floor_atomic(), DUNGEON.jump_atomic(), &DUNGEON.command_state.firstmove, door_stop, runch, &DUNGEON.lamp_history);
     }
 }
 

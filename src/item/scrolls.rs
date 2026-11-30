@@ -2,7 +2,9 @@
 //!
 //! Ported from `src/c/scrolls.c` to Rust.
 use crate::command::Command;
+use crate::command_dispatch::CommandValue;
 use crate::direction::Direction;
+use std::sync::atomic::AtomicU8;
 use crate::rnd::Random;
 
 use crate::config::GameConfig;
@@ -154,6 +156,8 @@ pub(crate) unsafe fn read_scroll(
     ring_info: &[ObjInfo],
     ws_info: &[ObjInfo],
     monsters: *const [MonsterInfo; 26],
+    door_stop: &AtomicU8,
+    runch: &CommandValue<Direction>,
 ) {
     // Do not hold a shared borrow of the mutable scroll table across input.
     let scr_names = (&*scr_info).to_vec();
@@ -374,7 +378,7 @@ pub(crate) unsafe fn read_scroll(
         }
         ScrollType::Teleport => {
             let cur_room = proom(dungeon);
-            teleport(random, dungeon.see_floor_atomic(), dungeon.jump_atomic(), &dungeon.command_state.firstmove, &dungeon.lamp_history);
+            teleport(random, dungeon.see_floor_atomic(), dungeon.jump_atomic(), &dungeon.command_state.firstmove, door_stop, runch, &dungeon.lamp_history);
             if cur_room != proom(dungeon) {
                 (&mut *scr_info)[ScrollType::Teleport.index()].oi_know = true;
             }
@@ -440,7 +444,7 @@ pub(crate) unsafe fn read_scroll(
     }
 
     let _ = orig_obj;
-    look(true as u8, random, dungeon.see_floor_atomic(), dungeon.jump_atomic(), &dungeon.command_state.firstmove, &dungeon.lamp_history);
+    look(true as u8, random, dungeon.see_floor_atomic(), dungeon.jump_atomic(), &dungeon.command_state.firstmove, door_stop, runch, &dungeon.lamp_history);
     // The naming prompt may reenter the table. Give it a local value and
     // preserve any knowledge or guess installed during that prompt.
     let mut info = (&*scr_info)[o_which as usize].clone();

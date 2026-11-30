@@ -463,7 +463,7 @@ unsafe fn build_snapshot() -> GameSnapshot {
         again: DUNGEON.command_state.again.load(Ordering::Relaxed) != 0,
         seenstairs: DUNGEON.seen_stairs(),
         amulet: DUNGEON.has_amulet(),
-        door_stop: door_stop != 0,
+        door_stop: DUNGEON.command_state.door_stop.load(Ordering::Relaxed) != 0,
         fight_flush: DUNGEON.fight_flush(),
         firstmove: DUNGEON.command_state.firstmove.load(Ordering::Relaxed) != 0,
         got_ltc: false,
@@ -488,7 +488,7 @@ unsafe fn build_snapshot() -> GameSnapshot {
         wizard: crate::wizard::wizard_mode(),
         pack_used: *DUNGEON.player.pack_used.lock().unwrap_or_else(|poison| poison.into_inner()),
         dir_ch: Direction::None,
-        runch,
+        runch: DUNGEON.command_state.runch.get(),
         take: 0,
 
         file_name: DUNGEON.file_name(),
@@ -608,7 +608,7 @@ unsafe fn apply_snapshot(s: GameSnapshot) {
     DUNGEON.command_state.again.store(s.again as u8, Ordering::Relaxed);
     DUNGEON.set_seen_stairs(s.seenstairs);
     DUNGEON.set_amulet(s.amulet);
-    set_flag!(door_stop);
+    DUNGEON.command_state.door_stop.store(s.door_stop as u8, Ordering::Relaxed);
     DUNGEON.set_fight_flush(s.fight_flush);
     DUNGEON.command_state.firstmove.store(s.firstmove as u8, Ordering::Relaxed);
     set_flag!(has_hit);
@@ -629,7 +629,7 @@ unsafe fn apply_snapshot(s: GameSnapshot) {
     DUNGEON.set_tombstone(s.tombstone);
     crate::wizard::set_wizard_mode(s.wizard);
     *DUNGEON.player.pack_used.lock().unwrap_or_else(|poison| poison.into_inner()) = s.pack_used;
-    runch = s.runch;
+    DUNGEON.command_state.runch.set(s.runch);
 
     // ── strings / string tables ─────────────────────────────────────────
     DUNGEON.set_file_name(s.file_name);
@@ -863,6 +863,31 @@ unsafe fn apply_snapshot(s: GameSnapshot) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn owned_run_control_preserves_live_snapshot_fields_and_direction_tokens() {
+        use super::*;
+        unsafe {
+            let original = build_snapshot();
+            for enabled in [true, false] {
+                for (token, direction) in [("None", Direction::None), ("West", Direction::West),
+                    ("South", Direction::South), ("North", Direction::North), ("East", Direction::East),
+                    ("NorthWest", Direction::NorthWest), ("NorthEast", Direction::NorthEast),
+                    ("SouthWest", Direction::SouthWest), ("SouthEast", Direction::SouthEast)] {
+                    DUNGEON.command_state.door_stop.store(enabled as u8, Ordering::Relaxed);
+                    DUNGEON.command_state.runch.set(direction);
+                    let text = ron::ser::to_string(&build_snapshot()).unwrap();
+                    assert!(text.contains(&format!("door_stop:{enabled}")));
+                    assert!(text.contains(&format!("runch:{token}")));
+                    DUNGEON.command_state.door_stop.store(!enabled as u8, Ordering::Relaxed);
+                    DUNGEON.command_state.runch.set(Direction::None);
+                    apply_snapshot(ron::de::from_str(&text).unwrap());
+                    assert_eq!(DUNGEON.command_state.door_stop.load(Ordering::Relaxed) != 0, enabled);
+                    assert_eq!(DUNGEON.command_state.runch.get(), direction);
+                }
+            }
+            apply_snapshot(original);
+        }
+    }
     #[test]
     fn lifecycle_paths_and_version_remain_live_saved_metadata() {
         use super::*;

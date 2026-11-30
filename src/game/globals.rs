@@ -3,7 +3,6 @@
 //! Mirrors the process-wide storage the original C code declared in
 //! `extern.c` and `init.c`: material tables, monster state, and other globals.
 use crate::config::GameConfig;
-use crate::direction::Direction;
 use crate::entity::stats::Stats;
 use glam::IVec2;
 
@@ -58,8 +57,6 @@ pub struct ObjInfo {
 pub const ALLSCORE: u8 = 1;
 /// Daemon scheduling phase flag.
 pub static mut after: u8 = 0;
-/// Stops automatic movement at the next door.
-pub static mut door_stop: u8 = 0;
 /// Whether the player has hit during the current action.
 pub static mut has_hit: u8 = 0;
 /// Enables the kamikaze combat behavior.
@@ -75,8 +72,6 @@ pub static mut to_death: u8 = 0;
 #[allow(non_upper_case_globals)]
 pub const master_mode_enabled: u8 = 1;
 
-/// Direction used by running movement.
-pub static mut runch: Direction = Direction::None;
 /// Maximum number of scores retained in the score table.
 ///
 /// Immutable: the original never reassigned `numscores` at runtime.

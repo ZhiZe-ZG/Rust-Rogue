@@ -301,7 +301,7 @@ pub unsafe fn create_obj() {
         &weap_names, &ws_names);
 }
 
-pub unsafe fn teleport(random: &mut Random, see_floor: &std::sync::atomic::AtomicU8, jump: &std::sync::atomic::AtomicU8, firstmove: &std::sync::atomic::AtomicU8, history: &crate::dungeon::LampHistory) {
+pub unsafe fn teleport(random: &mut Random, see_floor: &std::sync::atomic::AtomicU8, jump: &std::sync::atomic::AtomicU8, firstmove: &std::sync::atomic::AtomicU8, door_stop: &std::sync::atomic::AtomicU8, runch: &crate::command_dispatch::CommandValue<crate::direction::Direction>, history: &crate::dungeon::LampHistory) {
     let mut c = DUNGEON.find_floor(None, 0, true, random).unwrap_or(IVec2::ZERO);
     let mut hero = hero();
 
@@ -312,7 +312,7 @@ pub unsafe fn teleport(random: &mut Random, see_floor: &std::sync::atomic::Atomi
         enter_room(hero, random);
     } else {
         hero = c;
-        look(true as u8, random, see_floor, jump, firstmove, history);
+        look(true as u8, random, see_floor, jump, firstmove, door_stop, runch, history);
     }
     DUNGEON.player.set_pos(hero);
     crate::draw::write_cell_glyph(hero, '@');
