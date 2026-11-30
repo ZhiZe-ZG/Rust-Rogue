@@ -13,6 +13,7 @@ use std::error::Error;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Write};
+use std::sync::RwLock;
 
 use std::path::{Path, PathBuf};
 
@@ -87,23 +88,35 @@ impl Error for RestoreError {
 use crate::game::globals::master_mode_enabled;
 
 /// Checks the restored player state and reports whether the saved game is already dead.
-unsafe fn restore_player_dead() -> bool {
-    crate::dungeon::DUNGEON.player.stats().hit_points <= 0
+fn commit_restore_path(dungeon: &crate::dungeon::Dungeon, file_name: &str) -> Result<(), RestoreError> {
+    if dungeon.player.stats().hit_points <= 0 {
+        return Err(RestoreError::DeadPlayer { path: PathBuf::from(file_name) });
+    }
+    dungeon.set_file_name(file_name.to_owned());
+    Ok(())
 }
 
 /// Implements the interactive save command flow and then delegates the actual write to save_file.
 pub unsafe fn save_game() {
+    save_game_with_filename(crate::dungeon::DUNGEON.file_name_storage());
+}
+
+fn copied_filename(storage: &RwLock<String>) -> String {
+    storage.read().unwrap_or_else(|p| p.into_inner()).clone()
+}
+
+unsafe fn save_game_with_filename(filename: &RwLock<String>) {
     let mut c: i32;
     let mut buf: String;
 
     crate::ui::terminal::UI.set_mpos(0);
 
     'over: loop {
-        if !crate::game::globals::file_name().is_empty() {
+        if !copied_filename(filename).is_empty() {
             loop {
                 msg_str(&format!(
                     "save file ({})? ",
-                    crate::game::globals::file_name()
+                    copied_filename(filename)
                 ));
                 c = readchar();
                 crate::ui::terminal::UI.set_mpos(0);
@@ -120,7 +133,7 @@ pub unsafe fn save_game() {
             if c == 'y' as i32 || c == 'Y' as i32 {
                 crate::ui::terminal::UI.write_text("Yes\n");
                 output::refresh();
-                buf = crate::game::globals::file_name();
+                buf = copied_filename(filename);
             } else {
                 buf = String::new();
             }
@@ -166,9 +179,10 @@ pub unsafe fn save_game() {
                 }
             }
 
-            crate::game::globals::set_file_name(buf.clone());
-            match File::create(&buf) {
-                Ok(mut savef) => match save_file(&mut savef) {
+            *filename.write().unwrap_or_else(|p| p.into_inner()) = buf.clone();
+            let path = PathBuf::from(&buf);
+            match File::create(&path) {
+                Ok(mut savef) => match save_file_at(&mut savef, &path) {
                     Ok(()) => request_exit(0),
                     Err(error) => {
                         terminal::UI.raw();
@@ -188,11 +202,16 @@ pub unsafe fn save_game() {
 /// Writes the RON save-file header and hands off the actual save payload to the
 /// state serializer.
 pub unsafe fn save_file(savef: &mut File) -> io::Result<()> {
+    let path = PathBuf::from(crate::dungeon::DUNGEON.file_name());
+    save_file_at(savef, &path)
+}
+
+unsafe fn save_file_at(savef: &mut File, path: &Path) -> io::Result<()> {
     let _ = std::io::stdout().write_all(b"\n");
     output::flush_now();
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(
-        crate::game::globals::file_name(),
+        path,
         std::fs::Permissions::from_mode(0o400),
     )?;
 
@@ -209,14 +228,18 @@ fn write_save_data(savef: &mut dyn Write) -> io::Result<()> {
 ///
 /// Save files are RON documents preceded by a short [`RON_MAGIC`] header line.
 pub unsafe fn restore(file: &str) -> Result<(), RestoreError> {
+    restore_with_dungeon(file, &crate::dungeon::DUNGEON)
+}
+
+fn resolve_restore_filename(file: &str, default: &RwLock<String>) -> String {
+    if file == "-r" { copied_filename(default) } else { file.to_owned() }
+}
+
+unsafe fn restore_with_dungeon(file: &str, dungeon: &crate::dungeon::Dungeon) -> Result<(), RestoreError> {
     let mut magic = [0u8; 12];
 
     // The caller passes a file argument (typically "-r").
-    let mut file_name = file.to_string();
-
-    if file_name == "-r" {
-        file_name = crate::game::globals::file_name();
-    }
+    let file_name = resolve_restore_filename(file, dungeon.file_name_storage());
 
     let path = PathBuf::from(&file_name);
     let mut inf = File::open(&path).map_err(|source| RestoreError::Open {
@@ -254,12 +277,11 @@ pub unsafe fn restore(file: &str) -> Result<(), RestoreError> {
 
     crate::ui::terminal::UI.set_mpos(0);
 
-    if restore_player_dead() {
+    if let Err(error) = commit_restore_path(dungeon, &file_name) {
         output::flush_now();
-        return Err(RestoreError::DeadPlayer { path });
+        return Err(error);
     }
 
-    crate::game::globals::set_file_name(file_name.clone());
     // Seed metadata is restored by the snapshot; leave the live RNG stream
     // untouched rather than replacing it with a process-id seed.
     msg_str(&format!("file name: {}", file_name));
@@ -273,12 +295,17 @@ pub unsafe fn auto_save() -> io::Result<()> {
     for signal in 0..32 {
         libc::signal(signal, libc::SIG_IGN);
     }
-    let file_name = crate::game::globals::file_name();
+    auto_save_with_filename(crate::dungeon::DUNGEON.file_name_storage())
+}
+
+unsafe fn auto_save_with_filename(filename: &RwLock<String>) -> io::Result<()> {
+    // One immutable path for create, remove, retry, and permission updates.
+    let file_name = copied_filename(filename);
     if !file_name.is_empty() {
         let save_result = match File::create(&file_name) {
-            Ok(mut savef) => save_file(&mut savef),
+            Ok(mut savef) => save_file_at(&mut savef, Path::new(&file_name)),
             Err(create_error) => match std::fs::remove_file(&file_name) {
-                Ok(()) => File::create(&file_name).and_then(|mut savef| save_file(&mut savef)),
+                Ok(()) => File::create(&file_name).and_then(|mut savef| save_file_at(&mut savef, Path::new(&file_name))),
                 Err(_) => Err(create_error),
             },
         };
@@ -290,6 +317,23 @@ pub unsafe fn auto_save() -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn restore_path_resolution_and_commit_preserve_ordering() {
+        use super::*;
+        let dungeon = crate::dungeon::Dungeon::empty();
+        dungeon.set_file_name("default.save".to_owned());
+        assert_eq!(resolve_restore_filename("-r", dungeon.file_name_storage()), "default.save");
+        assert_eq!(resolve_restore_filename("selected.save", dungeon.file_name_storage()), "selected.save");
+        let copied = copied_filename(dungeon.file_name_storage());
+        dungeon.set_file_name("saved-metadata.save".to_owned());
+        assert_eq!(copied, "default.save");
+        dungeon.player.with_stats_mut(|stats| stats.hit_points = 0);
+        assert!(commit_restore_path(&dungeon, "selected.save").is_err());
+        assert_eq!(dungeon.file_name(), "saved-metadata.save");
+        dungeon.player.with_stats_mut(|stats| stats.hit_points = 1);
+        commit_restore_path(&dungeon, "selected.save").unwrap();
+        assert_eq!(dungeon.file_name(), "selected.save");
+    }
     use super::{restore, write_save_data, RestoreError};
     use std::io::{self, Write};
     use std::path::PathBuf;

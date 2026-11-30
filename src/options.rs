@@ -7,6 +7,7 @@ use crate::ui::input::{readchar, wait_for, ERASE_KEY, KILL_KEY};
 use crate::ui::output;
 use glam::IVec2;
 use std::sync::atomic::{AtomicI32, AtomicU8, Ordering};
+use std::sync::RwLock;
 use crate::dungeon::LampHistory;
 
 const ESCAPE: i32 = 27;
@@ -28,6 +29,17 @@ enum StrTarget {
     Name,
     Fruit,
     File,
+}
+
+impl StrTarget {
+    fn storage<'a>(self, name: &'a RwLock<String>, fruit: &'a RwLock<String>, file: &'a RwLock<String>) -> Option<&'a RwLock<String>> {
+        match self {
+            Self::None => None,
+            Self::Name => Some(name),
+            Self::Fruit => Some(fruit),
+            Self::File => Some(file),
+        }
+    }
 }
 
 /// Selects one of the independently supplied owned boolean options.
@@ -94,8 +106,8 @@ pub struct OPTION {
     o_prompt: &'static str,
     o_target: OptTarget,
     o_str: StrTarget,
-    o_putfunc: unsafe fn(&OPTION, &AtomicI32, &AtomicU8, &AtomicU8, &AtomicU8, &LampHistory),
-    o_getfunc: unsafe fn(&OPTION, &AtomicI32, &AtomicU8, &AtomicU8, &AtomicU8, &LampHistory) -> i32,
+    o_putfunc: unsafe fn(&OPTION, &AtomicI32, &AtomicU8, &AtomicU8, &AtomicU8, &LampHistory, Option<&RwLock<String>>),
+    o_getfunc: unsafe fn(&OPTION, &AtomicI32, &AtomicU8, &AtomicU8, &AtomicU8, &LampHistory, Option<&RwLock<String>>) -> i32,
 }
 
 use crate::game::globals::after;
@@ -189,21 +201,20 @@ unsafe fn paint(s: &str) {
     crate::ui::terminal::UI.write_text(s);
 }
 
-unsafe fn str_target_value(target: StrTarget) -> String {
-    match target {
-        StrTarget::Name => crate::dungeon::DUNGEON.whoami(),
-        StrTarget::Fruit => crate::dungeon::DUNGEON.fruit(),
-        StrTarget::File => crate::game::globals::file_name(),
-        StrTarget::None => String::new(),
+fn str_target_value(target: StrTarget, storage: Option<&RwLock<String>>) -> String {
+    let Some(storage) = storage else { return String::new(); };
+    if target == StrTarget::Fruit {
+        let mut value = storage.write().unwrap_or_else(|p| p.into_inner());
+        if value.is_empty() { *value = "slime-mold".to_owned(); }
+        value.clone()
+    } else {
+        storage.read().unwrap_or_else(|p| p.into_inner()).clone()
     }
 }
 
-unsafe fn set_str_target(target: StrTarget, value: String) {
-    match target {
-        StrTarget::Name => crate::dungeon::DUNGEON.set_whoami(value),
-        StrTarget::Fruit => crate::dungeon::DUNGEON.set_fruit(value),
-        StrTarget::File => crate::game::globals::set_file_name(value),
-        StrTarget::None => {}
+fn set_str_target(storage: Option<&RwLock<String>>, value: String) {
+    if let Some(storage) = storage {
+        *storage.write().unwrap_or_else(|p| p.into_inner()) = value;
     }
 }
 
@@ -214,6 +225,7 @@ unsafe fn pr_optname_slot(op: &OPTION) {
 
 pub unsafe fn option() {
     let dungeon = &crate::dungeon::DUNGEON;
+    let string_for = |item: &OPTION| item.o_str.storage(dungeon.whoami_storage(), dungeon.fruit_storage(), dungeon.file_name_storage());
     let flag_for = |item: &OPTION| item.o_target.bool_flag().unwrap_or(BoolFlag::Tombstone).atomic(
         dungeon.fight_flush_atomic(), dungeon.jump_atomic(), dungeon.see_floor_atomic(), dungeon.passgo_atomic(), dungeon.tombstone_atomic());
     let inventory_index = crate::dungeon::DUNGEON.inventory_display_index_atomic();
@@ -223,7 +235,7 @@ pub unsafe fn option() {
     crate::ui::terminal::UI.clear();
     for item in optlist.iter() {
         pr_optname_slot(item);
-        (item.o_putfunc)(item, inventory_index, flag_for(item), dungeon.jump_atomic(), &dungeon.command_state.firstmove, &dungeon.lamp_history);
+        (item.o_putfunc)(item, inventory_index, flag_for(item), dungeon.jump_atomic(), &dungeon.command_state.firstmove, &dungeon.lamp_history, string_for(item));
         crate::ui::terminal::UI.write_glyph('\n');
     }
 
@@ -231,7 +243,7 @@ pub unsafe fn option() {
     for index in 0..optlist.len() {
         let item = &optlist[index];
         pr_optname_slot(item);
-        retval = (item.o_getfunc)(item, inventory_index, flag_for(item), dungeon.jump_atomic(), &dungeon.command_state.firstmove, &dungeon.lamp_history);
+        retval = (item.o_getfunc)(item, inventory_index, flag_for(item), dungeon.jump_atomic(), &dungeon.command_state.firstmove, &dungeon.lamp_history, string_for(item));
         if retval == QUIT {
             break;
         }
@@ -251,24 +263,24 @@ pub unsafe fn option() {
     after = false as u8;
 }
 
-unsafe fn put_bool(_op: &OPTION, _inventory_index: &AtomicI32, flag: &AtomicU8, _jump: &AtomicU8, _firstmove: &AtomicU8, _history: &LampHistory) {
+unsafe fn put_bool(_op: &OPTION, _inventory_index: &AtomicI32, flag: &AtomicU8, _jump: &AtomicU8, _firstmove: &AtomicU8, _history: &LampHistory, _string: Option<&RwLock<String>>) {
     let on = BoolFlag::get(flag);
     crate::ui::terminal::UI.write_text(if on { "True" } else { "False" });
 }
 
-unsafe fn put_str(op: &OPTION, _inventory_index: &AtomicI32, _flag: &AtomicU8, _jump: &AtomicU8, _firstmove: &AtomicU8, _history: &LampHistory) {
-    let text = str_target_value(op.o_str);
+unsafe fn put_str(op: &OPTION, _inventory_index: &AtomicI32, _flag: &AtomicU8, _jump: &AtomicU8, _firstmove: &AtomicU8, _history: &LampHistory, string: Option<&RwLock<String>>) {
+    let text = str_target_value(op.o_str, string);
     crate::ui::terminal::UI.write_text(&text);
 }
 
-unsafe fn put_inv_t(_op: &OPTION, inventory_index: &AtomicI32, _flag: &AtomicU8, _jump: &AtomicU8, _firstmove: &AtomicU8, _history: &LampHistory) {
+unsafe fn put_inv_t(_op: &OPTION, inventory_index: &AtomicI32, _flag: &AtomicU8, _jump: &AtomicU8, _firstmove: &AtomicU8, _history: &LampHistory, _string: Option<&RwLock<String>>) {
     let idx = inventory_index.load(Ordering::Relaxed) as usize;
     if idx < INV_T_NAME_LEN {
         crate::ui::terminal::UI.write_text(&crate::game::globals::inv_t_name(idx));
     }
 }
 
-unsafe fn get_bool(op: &OPTION, _inventory_index: &AtomicI32, flag: &AtomicU8, _jump: &AtomicU8, _firstmove: &AtomicU8, _history: &LampHistory) -> i32 {
+unsafe fn get_bool(op: &OPTION, _inventory_index: &AtomicI32, flag: &AtomicU8, _jump: &AtomicU8, _firstmove: &AtomicU8, _history: &LampHistory, _string: Option<&RwLock<String>>) -> i32 {
     let Some(_) = op.o_target.bool_flag() else {
         return NORM;
     };
@@ -294,12 +306,12 @@ unsafe fn get_bool(op: &OPTION, _inventory_index: &AtomicI32, flag: &AtomicU8, _
     NORM
 }
 
-unsafe fn get_sf(op: &OPTION, inventory_index: &AtomicI32, flag: &AtomicU8, jump: &AtomicU8, firstmove: &AtomicU8, history: &LampHistory) -> i32 {
+unsafe fn get_sf(op: &OPTION, inventory_index: &AtomicI32, flag: &AtomicU8, jump: &AtomicU8, firstmove: &AtomicU8, history: &LampHistory, string: Option<&RwLock<String>>) -> i32 {
     let Some(_) = op.o_target.bool_flag() else {
         return NORM;
     };
     edit_floor_visibility(flag,
-        || get_bool(op, inventory_index, flag, jump, firstmove, history),
+        || get_bool(op, inventory_index, flag, jump, firstmove, history, string),
         |was_sf| erase_lamp(hero_pos(), proom_ptr(), was_sf),
         || look(false as u8, &mut crate::rnd::RNG.lock().unwrap(), flag, jump, firstmove, history))
 }
@@ -387,18 +399,22 @@ pub unsafe fn read_line(initial: &str) -> Option<String> {
 
 /// Read a line of text and store it in the option's
 /// target. Returns the legacy `get_str` status code.
-pub unsafe fn get_str(op: &OPTION, _inventory_index: &AtomicI32, _flag: &AtomicU8, _jump: &AtomicU8, _firstmove: &AtomicU8, _history: &LampHistory) -> i32 {
-    let initial = str_target_value(op.o_str);
-    match read_line(&initial) {
+pub unsafe fn get_str(op: &OPTION, _inventory_index: &AtomicI32, _flag: &AtomicU8, _jump: &AtomicU8, _firstmove: &AtomicU8, _history: &LampHistory, string: Option<&RwLock<String>>) -> i32 {
+    edit_string(op.o_str, string, |initial| read_line(initial))
+}
+
+fn edit_string(target: StrTarget, string: Option<&RwLock<String>>, read: impl FnOnce(&str) -> Option<String>) -> i32 {
+    let initial = str_target_value(target, string);
+    match read(&initial) {
         None => QUIT,
         Some(text) => {
-            set_str_target(op.o_str, text);
+            set_str_target(string, text);
             NORM
         }
     }
 }
 
-unsafe fn get_inv_t(_op: &OPTION, inventory_index: &AtomicI32, _flag: &AtomicU8, _jump: &AtomicU8, _firstmove: &AtomicU8, _history: &LampHistory) -> i32 {
+unsafe fn get_inv_t(_op: &OPTION, inventory_index: &AtomicI32, _flag: &AtomicU8, _jump: &AtomicU8, _firstmove: &AtomicU8, _history: &LampHistory, _string: Option<&RwLock<String>>) -> i32 {
     let mut bad = true;
 
     let origin = crate::ui::terminal::UI.cursor_pos();
@@ -447,11 +463,11 @@ fn edit_inventory_index(index: &AtomicI32, key: i32) -> Option<i32> {
 /// string is processed as Rust `&str`; no C string calls are used.
 pub unsafe fn parse_opts(s: &str) {
     let dungeon = &crate::dungeon::DUNGEON;
-    parse_opts_with_inventory_index(s, dungeon.inventory_display_index_atomic(), dungeon.fight_flush_atomic(), dungeon.jump_atomic(), dungeon.see_floor_atomic(), dungeon.passgo_atomic(), dungeon.tombstone_atomic());
+    parse_opts_with_inventory_index(s, dungeon.inventory_display_index_atomic(), dungeon.fight_flush_atomic(), dungeon.jump_atomic(), dungeon.see_floor_atomic(), dungeon.passgo_atomic(), dungeon.tombstone_atomic(), dungeon.home_storage(), dungeon.file_name_storage(), dungeon.whoami_storage(), dungeon.fruit_storage());
 }
 
 /// Parse options with the inventory setting supplied as an individual dependency.
-unsafe fn parse_opts_with_inventory_index(s: &str, inventory_index: &AtomicI32, fight_flush: &AtomicU8, jump: &AtomicU8, see_floor: &AtomicU8, passgo: &AtomicU8, tombstone: &AtomicU8) {
+unsafe fn parse_opts_with_inventory_index(s: &str, inventory_index: &AtomicI32, fight_flush: &AtomicU8, jump: &AtomicU8, see_floor: &AtomicU8, passgo: &AtomicU8, tombstone: &AtomicU8, home: &RwLock<String>, file: &RwLock<String>, name_storage: &RwLock<String>, fruit: &RwLock<String>) {
     let bytes = s.as_bytes();
     let mut i = 0usize;
     let option_list = option_list();
@@ -515,7 +531,7 @@ unsafe fn parse_opts_with_inventory_index(s: &str, inventory_index: &AtomicI32, 
                     // `~` expands to the home directory.
                     let mut prefix = String::new();
                     if i < bytes.len() && bytes[i] == b'~' {
-                        prefix = crate::game::globals::get_home();
+                        prefix = home.read().unwrap_or_else(|p| p.into_inner()).clone();
                         value_start = i + 1;
                     }
                     let mut end = value_start;
@@ -528,7 +544,7 @@ unsafe fn parse_opts_with_inventory_index(s: &str, inventory_index: &AtomicI32, 
                         .filter(|ch| ch.is_ascii_graphic() || *ch == ' ')
                         .collect();
                     let new_value = format!("{}{}", prefix, filtered);
-                    set_str_target(op.o_str, new_value);
+                    set_str_target(op.o_str.storage(name_storage, fruit, file), new_value);
                     i = end;
                 }
                 matched = true;
@@ -559,6 +575,41 @@ pub fn filter_printable(src: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tilde_expansion_and_string_parsing_use_independent_dependencies() {
+        use super::*;
+        let dungeon = crate::dungeon::Dungeon::empty();
+        let other = crate::dungeon::Dungeon::empty();
+        dungeon.set_home("/test-home/".to_owned());
+        unsafe {
+            parse_opts_with_inventory_index("file=~chosen.save", dungeon.inventory_display_index_atomic(),
+                dungeon.fight_flush_atomic(), dungeon.jump_atomic(), dungeon.see_floor_atomic(),
+                dungeon.passgo_atomic(), dungeon.tombstone_atomic(), dungeon.home_storage(),
+                dungeon.file_name_storage(), dungeon.whoami_storage(), dungeon.fruit_storage());
+        }
+        assert_eq!(dungeon.file_name(), "/test-home/chosen.save");
+        assert_eq!(other.file_name(), "");
+        assert!(dungeon.home_storage().try_write().is_ok());
+        assert!(dungeon.file_name_storage().try_write().is_ok());
+    }
+    #[test]
+    fn string_edit_callbacks_receive_copies_and_commit_only_accepted_input() {
+        use super::*;
+        let file = RwLock::new("initial.save".to_owned());
+        assert_eq!(edit_string(StrTarget::File, Some(&file), |initial| {
+            assert_eq!(initial, "initial.save");
+            assert!(file.try_write().is_ok());
+            *file.write().unwrap() = "callback.save".to_owned();
+            None
+        }), QUIT);
+        assert_eq!(&*file.read().unwrap(), "callback.save");
+        assert_eq!(edit_string(StrTarget::File, Some(&file), |initial| {
+            assert_eq!(initial, "callback.save");
+            assert!(file.try_write().is_ok());
+            Some("accepted.save".to_owned())
+        }), NORM);
+        assert_eq!(&*file.read().unwrap(), "accepted.save");
+    }
     use super::*;
 
     #[test]
@@ -584,7 +635,7 @@ mod tests {
                 assert!(!BoolFlag::get(flag), "cancel/accept without change: {name}");
             }
             unsafe { parse_opts_with_inventory_index(name, &index, first.fight_flush_atomic(),
-                first.jump_atomic(), first.see_floor_atomic(), first.passgo_atomic(), first.tombstone_atomic()); }
+                first.jump_atomic(), first.see_floor_atomic(), first.passgo_atomic(), first.tombstone_atomic(), first.home_storage(), first.file_name_storage(), first.whoami_storage(), first.fruit_storage()); }
             assert!(BoolFlag::get(flag));
             assert_eq!(BoolFlag::get(other), other_value);
         }
@@ -611,12 +662,12 @@ mod tests {
                 dungeon.jump_atomic(), dungeon.see_floor_atomic(), dungeon.passgo_atomic(), dungeon.tombstone_atomic());
             BoolFlag::set(flag, false);
             crate::ui::terminal::UI.move_cursor(IVec2::ZERO);
-            unsafe { (op.o_putfunc)(op, &index, flag, dungeon.jump_atomic(), &dungeon.command_state.firstmove, &dungeon.lamp_history); }
+            unsafe { (op.o_putfunc)(op, &index, flag, dungeon.jump_atomic(), &dungeon.command_state.firstmove, &dungeon.lamp_history, None); }
             assert_eq!(crate::draw::screen_glyph_at(IVec2::ZERO), 'F');
             let callback = || BoolFlag::set(flag, true);
             callback();
             crate::ui::terminal::UI.move_cursor(IVec2::ZERO);
-            unsafe { (op.o_putfunc)(op, &index, flag, dungeon.jump_atomic(), &dungeon.command_state.firstmove, &dungeon.lamp_history); }
+            unsafe { (op.o_putfunc)(op, &index, flag, dungeon.jump_atomic(), &dungeon.command_state.firstmove, &dungeon.lamp_history, None); }
             assert_eq!(crate::draw::screen_glyph_at(IVec2::ZERO), 'T');
         }
         crate::ui::terminal::UI.clear();
@@ -672,10 +723,10 @@ mod tests {
         let index = AtomicI32::new(-99);
         let dungeon = crate::dungeon::Dungeon::empty();
         for (text, value) in [("inven=O", INV_OVER), ("inven=S", INV_SLOW), ("inven=C", INV_CLEAR)] {
-            unsafe { parse_opts_with_inventory_index(text, &index, dungeon.fight_flush_atomic(), dungeon.jump_atomic(), dungeon.see_floor_atomic(), dungeon.passgo_atomic(), dungeon.tombstone_atomic()); }
+            unsafe { parse_opts_with_inventory_index(text, &index, dungeon.fight_flush_atomic(), dungeon.jump_atomic(), dungeon.see_floor_atomic(), dungeon.passgo_atomic(), dungeon.tombstone_atomic(), dungeon.home_storage(), dungeon.file_name_storage(), dungeon.whoami_storage(), dungeon.fruit_storage()); }
             assert_eq!(index.load(Ordering::Relaxed), value);
         }
-        unsafe { parse_opts_with_inventory_index("inven=X", &index, dungeon.fight_flush_atomic(), dungeon.jump_atomic(), dungeon.see_floor_atomic(), dungeon.passgo_atomic(), dungeon.tombstone_atomic()); }
+        unsafe { parse_opts_with_inventory_index("inven=X", &index, dungeon.fight_flush_atomic(), dungeon.jump_atomic(), dungeon.see_floor_atomic(), dungeon.passgo_atomic(), dungeon.tombstone_atomic(), dungeon.home_storage(), dungeon.file_name_storage(), dungeon.whoami_storage(), dungeon.fruit_storage()); }
         assert_eq!(index.load(Ordering::Relaxed), INV_CLEAR);
     }
 

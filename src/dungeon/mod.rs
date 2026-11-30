@@ -57,6 +57,10 @@ impl Default for LampHistory {
 /// `mlist`/`DUNGEON.monster_map` monster owners) with one owner, keeping the
 /// same scoped-closure access pattern (see [`Dungeon::with_level`]).
 pub struct Dungeon {
+    playing: AtomicU8,
+    home: RwLock<String>,
+    save_file_name: RwLock<String>,
+    release: RwLock<String>,
     fight_flush: AtomicU8,
     jump: AtomicU8,
     passgo: AtomicU8,
@@ -124,6 +128,10 @@ impl Dungeon {
     /// Build an empty dungeon, ready for lazy initialization.
     pub const fn empty() -> Self {
         Self {
+            playing: AtomicU8::new(1),
+            home: RwLock::new(String::new()),
+            save_file_name: RwLock::new(String::new()),
+            release: RwLock::new(String::new()),
             fight_flush: AtomicU8::new(0),
             jump: AtomicU8::new(0),
             passgo: AtomicU8::new(0),
@@ -155,6 +163,43 @@ impl Dungeon {
             player: Player::EMPTY,
         }
     }
+
+    pub fn playing(&self) -> bool { self.playing.load(Ordering::Relaxed) != 0 }
+    pub fn set_playing(&self, value: bool) { self.playing.store(value as u8, Ordering::Relaxed); }
+    pub(crate) fn playing_atomic(&self) -> &AtomicU8 { &self.playing }
+
+    pub fn home(&self) -> String {
+        self.home.read().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+    pub fn set_home(&self, value: String) {
+        *self.home.write().unwrap_or_else(|p| p.into_inner()) = value;
+    }
+    pub fn file_name(&self) -> String {
+        self.save_file_name.read().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+    pub fn set_file_name(&self, value: String) {
+        *self.save_file_name.write().unwrap_or_else(|p| p.into_inner()) = value;
+    }
+    /// An empty version is lazily replaced with the historical default on read.
+    pub fn release(&self) -> String {
+        let mut value = self.release.write().unwrap_or_else(|p| p.into_inner());
+        if value.is_empty() {
+            *value = crate::vers::DEFAULT_RELEASE.to_owned();
+        }
+        value.clone()
+    }
+    pub fn set_release(&self, value: String) {
+        *self.release.write().unwrap_or_else(|p| p.into_inner()) = value;
+    }
+    /// The callback receives a stable copy with no owner lock retained.
+    pub fn with_release<R>(&self, operation: impl FnOnce(&str) -> R) -> R {
+        let value = self.release();
+        operation(&value)
+    }
+    pub(crate) fn home_storage(&self) -> &RwLock<String> { &self.home }
+    pub(crate) fn file_name_storage(&self) -> &RwLock<String> { &self.save_file_name }
+    pub(crate) fn whoami_storage(&self) -> &RwLock<String> { &self.whoami }
+    pub(crate) fn fruit_storage(&self) -> &RwLock<String> { &self.fruit }
 
     pub fn seed_metadata(&self) -> i32 {
         self.seed_metadata.load(Ordering::Relaxed)
@@ -532,6 +577,35 @@ pub(crate) fn bump_no_food() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lifecycle_and_strings_are_independent_and_callbacks_are_lock_free() {
+        let first = super::Dungeon::empty();
+        let second = super::Dungeon::empty();
+        assert!(first.playing());
+        assert_eq!(first.home(), "");
+        assert_eq!(first.file_name(), "");
+        assert_eq!(*first.release.read().unwrap(), "");
+        assert_eq!(first.release(), crate::vers::DEFAULT_RELEASE);
+        assert_eq!(*first.release.read().unwrap(), crate::vers::DEFAULT_RELEASE);
+        first.set_playing(false);
+        first.set_home("/custom/".to_owned());
+        first.set_file_name("custom.save".to_owned());
+        first.set_release("custom-version".to_owned());
+        first.with_release(|version| {
+            assert!(first.release.try_write().is_ok());
+            first.set_release("changed-in-callback".to_owned());
+            assert_eq!(version, "custom-version");
+        });
+        assert_eq!(first.release(), "changed-in-callback");
+        first.set_release(String::new());
+        assert_eq!(*first.release.read().unwrap(), "");
+        assert_eq!(first.release(), crate::vers::DEFAULT_RELEASE);
+        assert!(!first.playing());
+        assert!(second.playing());
+        assert_eq!(second.home(), "");
+        assert_eq!(second.file_name(), "");
+        assert_eq!(*second.release.read().unwrap(), "");
+    }
     #[test]
     fn option_and_command_defaults_are_independent() {
         use std::sync::atomic::Ordering;

@@ -527,7 +527,7 @@ pub(crate) unsafe fn do_command(command_state: &CommandState) {
                         after = false as u8;
                         msg_str(&format!(
                             "version {}. (mctesq was here)",
-                            crate::vers::release()
+                            DUNGEON.release()
                         ));
                     }
                     Command::Save => {

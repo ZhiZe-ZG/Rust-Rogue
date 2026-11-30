@@ -6,7 +6,6 @@ use crate::config::GameConfig;
 use crate::direction::Direction;
 use crate::entity::stats::Stats;
 use glam::IVec2;
-use std::sync::{Mutex, MutexGuard};
 
 const MAXSTR: usize = 1024;
 
@@ -65,8 +64,6 @@ pub static mut door_stop: u8 = 0;
 pub static mut has_hit: u8 = 0;
 /// Enables the kamikaze combat behavior.
 pub static mut kamikaze: u8 = 0;
-/// Whether the game loop is active.
-pub static mut playing: u8 = 1;
 /// Whether the player is currently running.
 pub static mut running: u8 = 0;
 /// Message output is always verbose; this flag is not configurable at runtime.
@@ -1119,36 +1116,26 @@ pub fn monster_info(index: usize) -> MonsterInfo {
     unsafe { monsters[index] }
 }
 
-// ─── Rust-owned string globals ───────────────────────────────────────────────
-//
-// `home` and `file_name` were previously `char[N]` buffers written through
-// `strcpy`/`CStr`.
-// They are now owned Rust `String`s behind a `Mutex`, read/written through the
-// accessors below.
-
-/// Home-directory storage.
-static HOME: Mutex<String> = Mutex::new(String::new());
-/// Current save-file-name storage.
-static FILE_NAME: Mutex<String> = Mutex::new(String::new());
+// ─── Storage-free compatibility accessors for dungeon-owned paths ────────────
 
 /// The player's home directory (`char home[]`). Empty until set.
 pub fn get_home() -> String {
-    lock(&HOME).clone()
+    crate::dungeon::DUNGEON.home()
 }
 
 /// Replace the home directory.
 pub fn set_home(value: String) {
-    *lock(&HOME) = value;
+    crate::dungeon::DUNGEON.set_home(value);
 }
 
 /// The current save-file name (`char file_name[]`). Empty until set.
 pub fn file_name() -> String {
-    lock(&FILE_NAME).clone()
+    crate::dungeon::DUNGEON.file_name()
 }
 
 /// Replace the save-file name.
 pub fn set_file_name(value: String) {
-    *lock(&FILE_NAME) = value;
+    crate::dungeon::DUNGEON.set_file_name(value);
 }
 
 // ─── Rust-owned string tables ────────────────────────────────────────────────
@@ -1170,10 +1157,6 @@ pub const TRAP_NAMES: [&str; 8] = [
     "a rust trap",
     "a mysterious trap",
 ];
-
-fn lock<T>(cell: &Mutex<T>) -> MutexGuard<'_, T> {
-    cell.lock().unwrap_or_else(|poison| poison.into_inner())
-}
 
 /// The inventory display style name at `index` (empty string when out of range).
 pub fn inv_t_name(index: usize) -> String {

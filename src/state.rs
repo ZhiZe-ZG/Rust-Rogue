@@ -476,7 +476,7 @@ unsafe fn build_snapshot() -> GameSnapshot {
         move_on: DUNGEON.command_state.move_on.get(),
         msg_esc: crate::ui::terminal::UI.msg_esc_enabled(),
         passgo: DUNGEON.passgo(),
-        playing: playing != 0,
+        playing: DUNGEON.playing(),
         q_comm: false,
         running: running != 0,
         save_msg: crate::ui::terminal::UI.save_msg_enabled(),
@@ -491,13 +491,13 @@ unsafe fn build_snapshot() -> GameSnapshot {
         runch,
         take: 0,
 
-        file_name: crate::game::globals::file_name(),
+        file_name: DUNGEON.file_name(),
         huh: crate::ui::terminal::UI.huh_string(),
         prbuf: crate::ui::terminal::UI.prbuf(),
-        release: crate::vers::release(),
+        release: DUNGEON.release(),
         whoami: DUNGEON.whoami(),
         fruit: DUNGEON.fruit(),
-        home: crate::game::globals::get_home(),
+        home: DUNGEON.home(),
         scroll_names: DUNGEON.scroll_names(),
         inv_t_names: crate::game::globals::inv_t_names(),
         trap_names: crate::game::globals::trap_names(),
@@ -618,7 +618,7 @@ unsafe fn apply_snapshot(s: GameSnapshot) {
     DUNGEON.command_state.move_on.set(s.move_on);
     crate::ui::terminal::UI.msg_esc.store(s.msg_esc as u8, std::sync::atomic::Ordering::Relaxed);
     DUNGEON.set_passgo(s.passgo);
-    set_flag!(playing);
+    DUNGEON.set_playing(s.playing);
     set_flag!(running);
     crate::ui::terminal::UI.save_msg.store(s.save_msg as u8, std::sync::atomic::Ordering::Relaxed);
     DUNGEON.set_see_floor(s.see_floor);
@@ -632,13 +632,13 @@ unsafe fn apply_snapshot(s: GameSnapshot) {
     runch = s.runch;
 
     // ── strings / string tables ─────────────────────────────────────────
-    crate::game::globals::set_file_name(s.file_name);
+    DUNGEON.set_file_name(s.file_name);
     crate::ui::terminal::UI.set_huh_string(&s.huh);
     crate::ui::terminal::UI.set_prbuf(s.prbuf);
-    crate::vers::set_release(s.release);
+    DUNGEON.set_release(s.release);
     DUNGEON.set_whoami(s.whoami);
     DUNGEON.set_fruit(s.fruit);
-    crate::game::globals::set_home(s.home);
+    DUNGEON.set_home(s.home);
     DUNGEON.set_scroll_names(s.scroll_names);
     // Legacy inv_t_names and trap_names cannot override the fixed tables.
     let mut colors = [""; 14];
@@ -863,6 +863,32 @@ unsafe fn apply_snapshot(s: GameSnapshot) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lifecycle_paths_and_version_remain_live_saved_metadata() {
+        use super::*;
+        unsafe {
+            let original = build_snapshot();
+            for (home, file, release) in [("/custom/", "custom.save", "custom-version"), ("", "", "")] {
+                let mut saved = build_snapshot();
+                saved.playing = false;
+                saved.home = home.to_owned();
+                saved.file_name = file.to_owned();
+                saved.release = release.to_owned();
+                let text = ron::ser::to_string(&saved).unwrap();
+                apply_snapshot(ron::de::from_str(&text).unwrap());
+                assert!(!DUNGEON.playing());
+                assert_eq!(DUNGEON.home(), home);
+                assert_eq!(DUNGEON.file_name(), file);
+                let effective_version = if release.is_empty() { crate::vers::DEFAULT_RELEASE } else { release };
+                let restored = build_snapshot();
+                assert!(!restored.playing);
+                assert_eq!(restored.home, home);
+                assert_eq!(restored.file_name, file);
+                assert_eq!(restored.release, effective_version);
+            }
+            apply_snapshot(original);
+        }
+    }
     #[test]
     fn all_eight_owned_fields_are_live_saved_and_restored() {
         use super::*;

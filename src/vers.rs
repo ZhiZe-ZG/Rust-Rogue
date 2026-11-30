@@ -12,40 +12,22 @@
 //! save-file format and the version string used by the `?v` command remain
 //! byte-for-byte identical.
 
-use std::sync::{Mutex, MutexGuard};
-
-/// The release version string (`char *release` in vers.c).
-///
-/// Backed by an owned Rust `String` behind a `Mutex`; the save/restore layer
-/// replaces it through [`set_release`]. Read it with [`release`] or
-/// [`with_release`].
-static RELEASE: Mutex<String> = Mutex::new(String::new());
-
-fn release_lock() -> MutexGuard<'static, String> {
-    RELEASE.lock().unwrap_or_else(|poison| poison.into_inner())
-}
+/// Immutable fallback for an empty dungeon-owned release string.
+pub const DEFAULT_RELEASE: &str = "5.4.4";
 
 /// The release version string (defaults to `"5.4.4"` until set).
 pub fn release() -> String {
-    let mut value = release_lock();
-    if value.is_empty() {
-        *value = "5.4.4".to_owned();
-    }
-    value.clone()
+    crate::dungeon::DUNGEON.release()
 }
 
-/// Run `operation` with the release version string borrowed.
+/// Run `operation` on a local copy, without retaining any owner lock.
 pub fn with_release<R>(operation: impl FnOnce(&str) -> R) -> R {
-    let mut value = release_lock();
-    if value.is_empty() {
-        *value = "5.4.4".to_owned();
-    }
-    operation(value.as_str())
+    crate::dungeon::DUNGEON.with_release(operation)
 }
 
 /// Replace the release version string (used by save-file restore).
 pub fn set_release(value: String) {
-    *release_lock() = value;
+    crate::dungeon::DUNGEON.set_release(value);
 }
 
 /// Status-list obfuscation bytes (`char statlist[]` in vers.c).  Bytes match

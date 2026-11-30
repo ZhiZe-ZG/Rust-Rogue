@@ -3,7 +3,7 @@
 use std::error::Error;
 use std::fmt;
 use std::io::{self, Write};
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
 
 use crate::command_dispatch::do_command;
 use crate::command_line_parameter::CommandLineParameter;
@@ -13,7 +13,7 @@ use crate::dungeon::DUNGEON;
 use crate::entity::chase::roomin;
 use crate::entity::player::MonsterFlags;
 use crate::game::globals::{
-    after, playing, to_death,
+    after, to_death,
 };
 use crate::init::{init_colors, init_materials, init_names, init_player, init_probs, init_stones};
 use crate::machdep::{init_check, setup, SCOREFILE, SCOREFILE_ENABLED};
@@ -187,13 +187,12 @@ unsafe fn parse_rogueopts() -> bool {
 }
 
 /// Initialise the home directory and the default `"<home>rogue.save"` path.
-unsafe fn init_home_and_save_path() {
-    let mut home_dir = std::env::var("HOME").unwrap_or_default();
+fn init_home_and_save_path(dungeon: &crate::dungeon::Dungeon, mut home_dir: String) {
     if !home_dir.is_empty() && !home_dir.ends_with('/') {
         home_dir.push('/');
     }
-    crate::game::globals::set_home(home_dir.clone());
-    crate::game::globals::set_file_name(format!("{}rogue.save", home_dir));
+    dungeon.set_home(home_dir.clone());
+    dungeon.set_file_name(format!("{}rogue.save", home_dir));
 }
 
 /// Resolve the player name from the environment when it is not already known.
@@ -245,8 +244,12 @@ unsafe fn start_game_daemons() {
 /// The main loop of the program.  Loop until the game is over,
 /// refreshing things and looking at the proper times.
 ///
-/// Initializes the paired lamp history, playing flag, and owned inventory option.
+/// Initializes lamp history and inventory options, preserving restored playing state.
 pub unsafe fn main_loop_step() {
+    main_loop_step_impl(DUNGEON.playing_atomic());
+}
+
+unsafe fn main_loop_step_impl(playing: &AtomicU8) {
     DUNGEON.set_inventory_display_index(INV_CLEAR);
 
     /*
@@ -258,8 +261,45 @@ pub unsafe fn main_loop_step() {
     DUNGEON.lamp_history.set(hero_pos, roomin(hero_pos, &DUNGEON));
     start_daemon(Daemon::UiRender, 0, AFTER);
     Daemon::UiRender.run(0, &mut RNG.lock().unwrap());
-    while playing != 0 && !exit_requested() {
-        do_command(&DUNGEON.command_state); /* Command execution */
+    run_playing_loop(playing, exit_requested, || do_command(&DUNGEON.command_state));
+}
+
+fn run_playing_loop(playing: &AtomicU8, exit: impl Fn() -> bool, mut command: impl FnMut()) {
+    while playing.load(Ordering::Relaxed) != 0 && !exit() {
+        command();
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+
+    #[test]
+    fn loop_preserves_inactive_state_and_reloads_callback_updates() {
+        let playing = AtomicU8::new(0);
+        run_playing_loop(&playing, || false, || panic!("inactive game dispatched"));
+        assert_eq!(playing.load(Ordering::Relaxed), 0);
+        playing.store(1, Ordering::Relaxed);
+        let mut count = 0;
+        run_playing_loop(&playing, || false, || {
+            count += 1;
+            playing.store(0, Ordering::Relaxed);
+        });
+        assert_eq!(count, 1);
+        playing.store(1, Ordering::Relaxed);
+        run_playing_loop(&playing, || true, || panic!("exit request ignored"));
+    }
+
+    #[test]
+    fn home_normalization_and_default_save_path_match_startup() {
+        for (input, home, file) in [("", "", "rogue.save"),
+            ("/tmp", "/tmp/", "/tmp/rogue.save"),
+            ("/tmp/", "/tmp/", "/tmp/rogue.save")] {
+            let dungeon = crate::dungeon::Dungeon::empty();
+            init_home_and_save_path(&dungeon, input.to_owned());
+            assert_eq!(dungeon.home(), home);
+            assert_eq!(dungeon.file_name(), file);
+        }
     }
 }
 
@@ -357,7 +397,7 @@ unsafe fn run_startup(parameter: CommandLineParameter) -> Result<i32, StartupErr
         restore_target = None;
     }
 
-    init_home_and_save_path();
+    init_home_and_save_path(&DUNGEON, std::env::var("HOME").unwrap_or_default());
 
     let had_options = parse_rogueopts();
     init_identity(had_options);

@@ -56,6 +56,9 @@ Callers outside these modules still obtain dependencies from the singleton owner
 - `scheduler`: the `Scheduler` in [src/daemon.rs](src/daemon.rs), owning the 20 daemon/fuse slots and the wandering-monster `between` counter. Each callback runs after the scheduler lock is released; later slots are checked live so callbacks can cancel, extend, or schedule actions during a pass. Existing `daemons` and `between` save fields are unchanged; restoring a shorter table clears unused slots.
 - `command_state`: command history, picked-item history, replay/count bookkeeping, and `move_on`. Move-on mode suppresses automatic pickup and persists through repeated/running commands; fresh keyboard input resets it. Pickup receives the mode by value, and the existing saved `move_on` field restores into this owner.
 - `seed_metadata`: the saved seed value in an atomic counter, distinct from the live generator state. Startup supplies the selected seed explicitly to both the dungeon metadata and `Random::set_seed()`; restoration updates only metadata and leaves the live RNG stream untouched.
+- `playing`: the atomic lifecycle flag, enabled by default and passed separately to the main-loop implementation. Restored `false` values remain inactive; entering the loop does not reset the flag.
+- `home` and `save_file_name`: separately locked strings replacing `HOME` and `FILE_NAME`. Startup normalizes the home-directory separator and constructs the default save path. Option, save, and autosave helpers receive explicit string/path dependencies, copying values before prompts or file operations. Successful high-level restore retains the existing behavior of replacing the saved filename with the actual selected restore path after validation.
+- `release`: separately locked version metadata replacing `RELEASE`. An empty value is lazily replaced with the historical `5.4.4` default on effective read; custom saved versions remain supported. `with_release()` invokes callbacks with a stable copy after releasing the lock. Existing global string/version accessor names remain compatibility wrappers delegating to `Dungeon`, not separate storage.
 - `inventory_display_index`: the numeric `inven` option in a separate atomic counter, passed individually to option display/editing and parsing. The existing `inv_type` save field is preserved, including historical out-of-range values. This option currently does not drive inventory rendering; the refactor does not add display-mode behavior.
 - `fight_flush`, `jump`, `passgo`, `see_floor`, and `tombstone`: five separately owned atomic options, defaulting to `0`, `0`, `0`, `1`, and `1`. Public boolean getters/setters expose their values; gameplay and option callbacks receive individual shared atomic references and load them at the original consumption points, including after callbacks. There is no aggregate option context or whole-turn boolean cache.
 - `command_state.firstmove`: an atomic flag initially `0`, set by a non-blind `RunPrefix` and cleared at the original `do_move()` entry boundary. Running/drawing reads it live; it is not a freshly initialized per-turn local.
@@ -92,7 +95,6 @@ The remaining mutable game-state bucket is in [src/game/globals.rs](src/game/glo
 - `door_stop`: stops movement when a door is encountered.
 - `has_hit`: tracks a pending abbreviated combat message so subsequent output can append to or finish it; it is not the attack-success result.
 - `kamikaze`: enables the special kamikaze behavior.
-- `playing`: global game-running flag.
 - `running`: whether the player is in a running movement state.
 - `terse`: immutable constant set to `0`; output is always verbose, not runtime-configurable.
 - `to_death`: controls repeated fighting, not whether the player is dead.
@@ -121,10 +123,8 @@ The remaining mutable game-state bucket is in [src/game/globals.rs](src/game/glo
 - `weap_info`: weapon metadata and state.
 - `ws_info`: wand/staff metadata and state.
 
-#### String / table-backed globals
+#### Immutable string tables
 
-- `HOME`: home-directory string.
-- `FILE_NAME`: current save filename.
 - `INV_T_NAMES`: constant inventory display style names (`Overwrite`, `Slow`, `Clear`), available without initialization.
 
 ### Other singleton owners and local state
@@ -133,7 +133,6 @@ The current owners and other module-local statics outside the main globals modul
 
 - `DUNGEON`: current level, dungeon counters, live monsters, occupancy map, player, and object arena.
 - `RNG`: the shared `LazyLock<Mutex<Random>>` random-number generator in [src/rnd.rs](src/rnd.rs).
-- `RELEASE`: release/version string.
 - `WIZARD`: private atomic wizard-mode state in [src/wizard.rs](src/wizard.rs), reached through `wizard_mode()`, `set_wizard_mode()`, and `is_wizard()`. The old public mutable `wizard` global is absent; wizard helpers remain.
 - `LFD`: optional file handle used by platform locking helpers.
 - `UI`: the `UiState` owner in [src/ui/terminal.rs](src/ui/terminal.rs), containing the grid, cursor, reverse-video mode, timeout, shutdown state, terminal backend, pending-render flag, message buffer, and status caches. Former standalone terminal/message/cache globals are fields of this owner.
@@ -198,6 +197,8 @@ The hero, pack, and equipment are read from `DUNGEON.player`, and item records a
 The `inv_describe`, `take`, `q_comm`, `n_objs`, `dir_ch`, and `delta` snapshot fields are compatibility-only: older values are accepted but ignored, and missing fields are accepted. New snapshots write detailed-description mode and empty scratch values. Ordinary descriptions always include equipment annotations regardless of an older saved `inv_describe` override. `move_on` remains live saved command state, not a compatibility-only field; the save header/version is unchanged.
 
 The removed `got_ltc`, `orig_dsusp`, `nh`, `lastscore`, and `in_shell` globals also retain defaulted compatibility-only snapshot fields. Old overrides are accepted but ignored; new snapshots write `false`, `0`, a zero vector, `-1`, and `false`, respectively. The `seed` and `inv_type` fields remain live saved metadata/options sourced from `Dungeon`. Restore no longer replaces the live RNG with a process-id seed and does not reseed it from saved metadata; this preserves the current stream, not the original saved RNG position.
+
+The `playing`, `home`, `file_name`, and `release` fields remain live saved values with unchanged names and types. Low-level snapshot restoration preserves the saved filename; successful high-level restore subsequently commits the actual input path for future saves/autosaves. Snapshot capture uses the effective release string, including the lazy default for an empty stored version. These ownership changes do not alter the save header/version.
 
 Score recording is no longer suppressed by wizard-mode use. The former score-suppression field is omitted from new snapshots; its presence in older saves is ignored during deserialization.
 
