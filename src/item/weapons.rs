@@ -14,11 +14,12 @@ use crate::entity::chase::cansee;
 use crate::entity::fight::fight;
 use crate::item::item_type::{ItemFilter, ItemType};
 use crate::item::pack::{get_item_id, leave_pack_id};
-use crate::misc::{is_current_id, show_floor};
+use crate::misc::{is_current_id, is_current_id_in, show_floor};
 use crate::rnd::Random;
-use crate::ui::output;
-use crate::ui::output::{addmsg_str, endmsg, msg_str};
+use crate::ui::{output, terminal::{UiState, UI}};
+use crate::ui::output::{addmsg_str, msg_str};
 use glam::IVec2;
+use std::sync::atomic::Ordering;
 
 use crate::entity::player::{cell_glyph, ObjectFlags, Stats};
 use crate::game::globals::{MonsterInfo, ObjInfo};
@@ -120,77 +121,42 @@ fn set_damage(dst: &mut [u8; 8], src: &[u8]) {
     dst[..n].copy_from_slice(&src[..n]);
 }
 
-/// Throws a selected weapon in the provided direction and resolves impact/fall behavior.
-///
-/// `weap_info` must contain all ten weapon entries, including the transient
-/// bolt entry.
-/// `quiet` is shared atomically; `max_stats` uses a shared lock without holding
-/// a guard across gameplay helpers.
-pub fn missile(
-    ydelta: i32,
-    xdelta: i32,
-    has_hit: &std::sync::atomic::AtomicU8,
-    random: &mut Random,
-    dungeon: &Dungeon,
-    terse: u8,
-    weap_info: &[ObjInfo],
-    after: &std::sync::atomic::AtomicU8,
-    again: u8,
-    inpack: &std::sync::atomic::AtomicI32,
-    l_last_comm: Command,
-    l_last_dir: Direction,
-    l_last_pick: Option<ThingId>,
-    last_comm: &crate::command_dispatch::CommandValue<Command>,
-    last_dir: &crate::command_dispatch::CommandValue<Direction>,
-    last_pick: &crate::command_dispatch::CommandValue<Option<ThingId>>,
-    mpos: &std::sync::atomic::AtomicI32,
-    msg_esc: &std::sync::atomic::AtomicU8,
-    pack_used: &std::sync::Mutex<[u8; 26]>,
-    inv_describe: bool,
-    arm_info: &[ObjInfo],
-    pot_info: &[ObjInfo],
-    ring_info: &[ObjInfo],
-    scr_info: &[ObjInfo],
-    ws_info: &[ObjInfo],
-    count: &std::sync::atomic::AtomicI32,
-    quiet: &std::sync::atomic::AtomicI32,
-    to_death: &std::sync::atomic::AtomicU8,
-    kamikaze: &std::sync::atomic::AtomicU8,
-    vf_hit: &std::sync::atomic::AtomicI32,
-    fight_flush: &std::sync::atomic::AtomicU8,
-    monsters: &std::sync::RwLock<[MonsterInfo; 26]>,
-    e_levels: &[i32; 21],
-    max_stats: &std::sync::RwLock<Stats>,
-) {
-    let Some(id) = get_item_id("throw", ItemFilter::Category(ItemType::WEAPON), dungeon, after, again, l_last_comm, l_last_dir, l_last_pick, last_comm, last_dir, last_pick, mpos, msg_esc, terse, inv_describe, arm_info, pot_info, ring_info, scr_info, weap_info, ws_info).selected() else {
-        return;
-    };
-    if !dropcheck_id(id, random, dungeon, max_stats) || is_current_id(id) {
+/// Resolve a throw after both its direction and its pack item are known.
+pub(crate) fn throw_item(dungeon: &Dungeon, ui: &UiState, id: ThingId, delta: IVec2) {
+    let state = &dungeon.command_state;
+    let mut random = dungeon.random.lock().unwrap();
+    if !crate::item::things::dropcheck_id_in(id, &mut random, dungeon, ui, &dungeon.player.max_stats)
+        || is_current_id_in(id, dungeon, ui)
+    {
         return;
     }
 
-    let Some(obj) = leave_pack_id(id, true, false, dungeon, inpack, last_pick, pack_used) else {
+    let Some(obj) = leave_pack_id(
+        id, true, false, dungeon, &dungeon.player.inpack, &state.last_pick,
+        &dungeon.player.pack_used,
+    ) else {
         return;
     };
-    do_motion(obj, ydelta, xdelta, dungeon, terse);
-
-    let pos = dungeon.objects.with_object(obj, |o| o.o_pos).unwrap_or(IVec2::ZERO);
-    let hit = if dungeon.monster_map.at(pos.y as usize, pos.x as usize).is_some() {
-        // Keep an owned naming snapshot across reentrant combat.
-        let combat_weap_info: [ObjInfo; 10] = std::array::from_fn(|i| weap_info[i].clone());
-        hit_monster(pos.y, pos.x, obj, random, dungeon, count, quiet,
-            has_hit, to_death, kamikaze, vf_hit, fight_flush, monsters,
-            &combat_weap_info, e_levels) != 0
-    } else {
-        false
-    };
+    let pos = do_motion_in(obj, delta.y, delta.x, dungeon, ui, crate::game::globals::terse);
+    let weap_info = dungeon.weap_info.read().unwrap().clone();
+    let hit = dungeon.monster_map.at(pos.y as usize, pos.x as usize).is_some()
+        && hit_monster(pos.y, pos.x, obj, &mut random, dungeon, &state.count,
+            &dungeon.player.quiet, &state.has_hit, &state.to_death, &state.kamikaze,
+            &state.vf_hit, dungeon.fight_flush_atomic(), &dungeon.monster_info,
+            &weap_info, &crate::game::globals::e_levels) != 0;
     if !hit {
-        fall(obj, true, has_hit, random, dungeon, weap_info);
+        fall_in(obj, true, &state.has_hit, &mut random, dungeon, ui, &weap_info);
     }
 }
 
 /// Animates projectile movement until it hits blocking terrain or a door.
 pub fn do_motion(id: ThingId, ydelta: i32, xdelta: i32, dungeon: &Dungeon, terse: u8) -> IVec2 {
+    do_motion_in(id, ydelta, xdelta, dungeon, &UI, terse)
+}
+
+fn do_motion_in(
+    id: ThingId, ydelta: i32, xdelta: i32, dungeon: &Dungeon, ui: &UiState, terse: u8,
+) -> IVec2 {
     let mut pos = hero(dungeon);
     let o_type = dungeon.objects
         .with_object(id, |o| o.o_type)
@@ -203,7 +169,7 @@ pub fn do_motion(id: ThingId, ydelta: i32, xdelta: i32, dungeon: &Dungeon, terse
             if ch == FLOOR && !show_floor(dungeon.see_floor()) {
                 ch = ' ' as i32;
             }
-            crate::draw::write_cell_glyph(pos, ch as u8 as char);
+            ui.write_glyph_at(pos, ch as u8 as char);
         }
 
         pos.y += ydelta;
@@ -216,8 +182,8 @@ pub fn do_motion(id: ThingId, ydelta: i32, xdelta: i32, dungeon: &Dungeon, terse
             });
         if walkable {
             if cansee(pos.y, pos.x, dungeon) != 0 && terse == 0 {
-                crate::draw::write_cell_glyph(pos, crate::draw::item_glyph(o_type));
-                output::refresh();
+                ui.write_glyph_at(pos, crate::draw::item_glyph(o_type));
+                output::refresh_in(ui);
             }
             continue;
         }
@@ -236,6 +202,13 @@ pub fn fall(
     random: &mut Random,
     dungeon: &Dungeon,
     weap_info: &[ObjInfo],
+) {
+    fall_in(id, pr, has_hit, random, dungeon, &UI, weap_info);
+}
+
+fn fall_in(
+    id: ThingId, pr: bool, has_hit: &std::sync::atomic::AtomicU8,
+    random: &mut Random, dungeon: &Dungeon, ui: &UiState, weap_info: &[ObjInfo],
 ) {
     let Some(pos) = dungeon.objects.with_object(id, |o| o.o_pos) else {
         return;
@@ -256,7 +229,7 @@ pub fn fall(
                     }
                 });
             } else {
-                crate::draw::write_cell_glyph(newpos, glyph);
+                ui.write_glyph_at(newpos, glyph);
             }
         }
 
@@ -265,15 +238,18 @@ pub fn fall(
     }
 
     if pr {
-        if has_hit.load(std::sync::atomic::Ordering::Relaxed) != 0 {
-            endmsg();
-            has_hit.store(0, std::sync::atomic::Ordering::Relaxed);
+        if has_hit.load(Ordering::Relaxed) != 0 {
+            output::endmsg_in(ui);
+            has_hit.store(0, Ordering::Relaxed);
         }
-        let which = dungeon.objects.with_object(id, |o| o.o_which).unwrap_or(0);
-        msg_str(&format!(
-            "the {} vanishes as it hits the ground",
-            weap_info[which as usize].oi_name
-        ));
+        let name = dungeon.objects.with_object(id, |o| {
+            if matches!(o.o_type, ItemType::Weapon(_)) {
+                weap_info.get(o.o_which as usize).map_or("weapon", |info| info.oi_name)
+            } else {
+                "item"
+            }
+        }).unwrap_or("item");
+        output::msg_str_in(ui, &format!("the {name} vanishes as it hits the ground"));
     }
 
     let _ = dungeon.objects.remove(id);

@@ -7,7 +7,7 @@
 use crate::command::Command;
 use crate::direction::Direction;
 use crate::dungeon::Dungeon;
-use crate::item::armor::waste_time;
+use crate::item::armor::waste_time_in;
 use crate::item::pack::{get_item_id, leave_pack_id};
 use crate::rnd::Random;
 use crate::ui::output::msg_str;
@@ -214,6 +214,16 @@ pub fn dropcheck_id(
     dungeon: &Dungeon,
     max_stats: &std::sync::RwLock<Stats>,
 ) -> bool {
+    dropcheck_id_in(id, random, dungeon, &crate::ui::terminal::UI, max_stats)
+}
+
+pub(crate) fn dropcheck_id_in(
+    id: ThingId,
+    random: &mut Random,
+    dungeon: &Dungeon,
+    ui: &crate::ui::terminal::UiState,
+    max_stats: &std::sync::RwLock<Stats>,
+) -> bool {
     let eq = dungeon.player.equipment();
     let is_weapon = eq.weapon_id() == Some(id);
     let is_armor = eq.armor_id() == Some(id);
@@ -226,13 +236,13 @@ pub fn dropcheck_id(
     let cursed = crate::item::arena::with_object(&dungeon.objects, id, |o| o.o_flags.contains(ObjectFlags::CURSED))
         .unwrap_or(false);
     if cursed {
-        msg_str("you can't.  It appears to be cursed");
+        crate::ui::output::msg_str_in(ui, "you can't.  It appears to be cursed");
         return false;
     }
     if is_weapon {
         dungeon.player.set_weapon_id(None);
     } else if is_armor {
-        waste_time(random);
+        waste_time_in(random, dungeon, ui);
         dungeon.player.set_armor_id(None);
     } else {
         if is_left {

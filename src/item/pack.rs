@@ -796,6 +796,12 @@ impl ItemSelection {
     }
 }
 
+pub(crate) fn pack_item_at(dungeon: &Dungeon, letter: u8) -> Option<ThingId> {
+    dungeon.player.pack().into_iter().find(|&id| {
+        with_object(&dungeon.objects, id, |o| o.o_packch) == Some(letter)
+    })
+}
+
 /// Resolve selection without a shared inventory-count side channel.
 pub fn get_item_id(
     purpose: &str,
@@ -860,10 +866,8 @@ pub fn get_item_id(
             }
             continue;
         }
-        for id in dungeon.player.pack() {
-            if crate::item::arena::with_object(&dungeon.objects, id, |o| o.o_packch) == Some(ch as u8) {
-                return ItemSelection::Selected(id);
-            }
+        if let Some(id) = pack_item_at(dungeon, ch as u8) {
+            return ItemSelection::Selected(id);
         }
         msg_str(&format!(
             "'{}' is not a valid item",

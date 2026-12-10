@@ -1,15 +1,18 @@
-//! Resumable turn scheduling. Commands that open their own prompts still
-//! delegate to the existing dispatcher.
+//! Resumable turn scheduling, including direction and item selection for throws.
 
 use std::sync::atomic::{AtomicI32, Ordering};
 
 use crate::command::Command;
-use crate::command_dispatch::execute_command;
+use crate::command_dispatch::{execute_command, CommandResult};
 use crate::daemon::{run_daemons_in, run_fuses_in};
+use crate::direction::{Direction, DirectionChoice};
 use crate::dungeon::Dungeon;
 use crate::entity::player::MonsterFlags;
 use crate::game::globals::terse;
+use crate::item::arena::ThingId;
 use crate::item::pack::pick_up;
+use crate::item::weapons::throw_item;
+use crate::misc::choose_direction;
 use crate::ui::{output, terminal::UiState};
 
 const BEFORE: i32 = 1;
@@ -20,6 +23,9 @@ const AFTER: i32 = 2;
 pub(crate) enum TurnProgress {
     AwaitingCommand,
     AwaitingRepeatCount,
+    AwaitingThrowDirection,
+    AwaitingThrowItem,
+    ShowThrowInventory,
     /// A command or cooldown was processed. This turn still has actions left.
     ActionComplete,
     /// The after-turn effects have run. The next advance starts a new turn.
@@ -27,11 +33,36 @@ pub(crate) enum TurnProgress {
     Finished,
 }
 
+pub(crate) enum ThrowDirectionInput {
+    Choose(Direction),
+    Invalid,
+    Cancel,
+}
+
+pub(crate) enum ThrowItemInput {
+    Select(ThingId),
+    Invalid(u8),
+    List,
+    Cancel,
+}
+
 #[derive(Clone, Copy)]
 enum TurnPhase {
     Begin,
-    PrepareAction { remaining: u8 },
-    Waiting { remaining: u8, count: Option<i32> },
+    PrepareAction {
+        remaining: u8,
+    },
+    Waiting {
+        remaining: u8,
+        count: Option<i32>,
+    },
+    ThrowDirection {
+        remaining: u8,
+    },
+    ThrowItem {
+        remaining: u8,
+        choice: DirectionChoice,
+    },
     Finished,
 }
 
@@ -78,6 +109,8 @@ impl<'a> TurnLoop<'a> {
             }
             TurnPhase::PrepareAction { remaining } => remaining,
             TurnPhase::Waiting { count, .. } => return awaiting_input(count),
+            TurnPhase::ThrowDirection { .. } => return TurnProgress::AwaitingThrowDirection,
+            TurnPhase::ThrowItem { .. } => return TurnProgress::AwaitingThrowItem,
             TurnPhase::Finished => return TurnProgress::Finished,
         } - 1;
 
@@ -108,6 +141,58 @@ impl<'a> TurnLoop<'a> {
             return None;
         };
         Some(self.accept_command(remaining, count, command, count.is_none()))
+    }
+
+    pub(crate) fn submit_throw_direction(
+        &mut self,
+        input: ThrowDirectionInput,
+    ) -> Option<TurnProgress> {
+        let TurnPhase::ThrowDirection { remaining } = self.phase else {
+            return None;
+        };
+        if self.should_stop() {
+            return Some(self.finish());
+        }
+        Some(match input {
+            ThrowDirectionInput::Choose(direction) if direction != Direction::None => {
+                self.dungeon.command_state.last_dir.set(direction);
+                self.begin_throw_item(remaining, direction)
+            }
+            ThrowDirectionInput::Choose(_) | ThrowDirectionInput::Invalid => {
+                self.ui.set_mpos(0);
+                self.prompt_for_throw_direction(remaining)
+            }
+            ThrowDirectionInput::Cancel => self.cancel_throw(remaining),
+        })
+    }
+
+    pub(crate) fn submit_throw_item(&mut self, input: ThrowItemInput) -> Option<TurnProgress> {
+        let TurnPhase::ThrowItem { remaining, choice } = self.phase else {
+            return None;
+        };
+        if self.should_stop() {
+            return Some(self.finish());
+        }
+        self.ui.set_mpos(0);
+        Some(match input {
+            ThrowItemInput::Cancel => self.cancel_throw(remaining),
+            ThrowItemInput::List => TurnProgress::ShowThrowInventory,
+            ThrowItemInput::Select(id) if self.is_carried(id) => {
+                throw_item(self.dungeon, self.ui, id, choice.delta);
+                self.complete_action(remaining, None)
+            }
+            ThrowItemInput::Select(_) => {
+                output::msg_str_in(self.ui, "you are no longer carrying that item");
+                TurnProgress::AwaitingThrowItem
+            }
+            ThrowItemInput::Invalid(letter) => {
+                output::msg_str_in(
+                    self.ui,
+                    &format!("'{}' is not a valid item", output::format_key(letter)),
+                );
+                TurnProgress::AwaitingThrowItem
+            }
+        })
     }
 
     fn accept_command(
@@ -152,8 +237,60 @@ impl<'a> TurnLoop<'a> {
         if self.should_stop() {
             return self.finish();
         }
-        let pickup = execute_command(self.dungeon, self.ui, command);
-        self.complete_action(remaining, pickup)
+        match execute_command(self.dungeon, self.ui, command) {
+            CommandResult::Complete { pickup } => self.complete_action(remaining, pickup),
+            CommandResult::Throw => {
+                if let Some(direction) = state.repeated_direction() {
+                    self.begin_throw_item(remaining, direction)
+                } else {
+                    self.prompt_for_throw_direction(remaining)
+                }
+            }
+        }
+    }
+
+    fn prompt_for_throw_direction(&mut self, remaining: u8) -> TurnProgress {
+        self.phase = TurnPhase::ThrowDirection { remaining };
+        output::msg_str_in(self.ui, "which direction? ");
+        TurnProgress::AwaitingThrowDirection
+    }
+
+    fn begin_throw_item(&mut self, remaining: u8, direction: Direction) -> TurnProgress {
+        // Confusion changes the motion before item selection, including if
+        // the player later cancels. Repeat history keeps the requested direction.
+        let choice = choose_direction(self.dungeon, direction);
+        self.ui.set_mpos(0);
+
+        if self.dungeon.player.pack().is_empty() {
+            output::msg_str_in(self.ui, "you aren't carrying anything");
+            return self.complete_action(remaining, None);
+        }
+        let state = &self.dungeon.command_state;
+        if state.again.load(Ordering::Relaxed) != 0 {
+            if let Some(id) = state.last_pick.get().filter(|&id| self.is_carried(id)) {
+                throw_item(self.dungeon, self.ui, id, choice.delta);
+            } else {
+                output::msg_str_in(self.ui, "you ran out");
+            }
+            return self.complete_action(remaining, None);
+        }
+
+        self.phase = TurnPhase::ThrowItem { remaining, choice };
+        TurnProgress::AwaitingThrowItem
+    }
+
+    fn is_carried(&self, id: ThingId) -> bool {
+        self.dungeon.player.pack().contains(&id)
+            && self.dungeon.objects.with_object(id, |_| ()).is_some()
+    }
+
+    fn cancel_throw(&mut self, remaining: u8) -> TurnProgress {
+        let state = &self.dungeon.command_state;
+        state.restore_command_history();
+        state.after.store(0, Ordering::Relaxed);
+        self.ui.set_mpos(0);
+        output::msg_str_in(self.ui, "");
+        self.complete_action(remaining, None)
     }
 
     fn prepare_action(&self) {
@@ -473,6 +610,146 @@ mod tests {
         assert!(first.player.has_flag(MonsterFlags::RUN));
         assert_eq!(
             first.random.lock().unwrap().rnd(1000),
+            control.random.lock().unwrap().rnd(1000)
+        );
+    }
+
+    fn arrow_stack(dungeon: &Dungeon) -> ThingId {
+        dungeon
+            .player
+            .pack()
+            .into_iter()
+            .find(|&id| {
+                dungeon.objects.with_object(id, |o| {
+                    matches!(o.o_type, crate::item::item_type::ItemType::Weapon(_)) && o.o_count > 1
+                }) == Some(true)
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn throw_waits_for_both_answers_and_repeats_from_a_stack() {
+        let dungeon = prepared(111);
+        let ui = UiState::new();
+        let mut turns = TurnLoop::new(&dungeon, &ui, &|| false);
+        let arrows = arrow_stack(&dungeon);
+        let count = || dungeon.objects.with_object(arrows, |o| o.o_count).unwrap();
+        let initial_count = count();
+        let after_time = fuse_time(&dungeon, AFTER, Daemon::Swander);
+
+        assert_eq!(turns.advance(), AwaitingCommand);
+        assert_eq!(turns.submit(Command::Throw), Some(AwaitingThrowDirection));
+        assert_eq!(
+            turns.submit_throw_item(ThrowItemInput::Select(arrows)),
+            None
+        );
+        assert_eq!(
+            turns.submit_throw_direction(ThrowDirectionInput::Invalid),
+            Some(AwaitingThrowDirection)
+        );
+        assert_eq!(turns.advance(), AwaitingThrowDirection);
+        assert_eq!(
+            turns.submit_throw_direction(ThrowDirectionInput::Choose(Direction::East)),
+            Some(AwaitingThrowItem)
+        );
+        assert!(dungeon.random.try_lock().is_ok());
+        assert_eq!(
+            turns.submit_throw_item(ThrowItemInput::List),
+            Some(ShowThrowInventory)
+        );
+        assert_eq!(turns.advance(), AwaitingThrowItem);
+        assert_eq!(
+            turns.submit_throw_item(ThrowItemInput::Invalid(b'z')),
+            Some(AwaitingThrowItem)
+        );
+        let uncarried = dungeon.objects.new_item_id();
+        assert_eq!(
+            turns.submit_throw_item(ThrowItemInput::Select(uncarried)),
+            Some(AwaitingThrowItem)
+        );
+        assert_eq!(count(), initial_count);
+        assert_eq!(fuse_time(&dungeon, AFTER, Daemon::Swander), after_time);
+
+        assert_eq!(
+            turns.submit_throw_item(ThrowItemInput::Select(arrows)),
+            Some(TurnComplete)
+        );
+        assert_eq!(count(), initial_count - 1);
+        assert_eq!(fuse_time(&dungeon, AFTER, Daemon::Swander), after_time - 1);
+        assert_eq!(dungeon.command_state.last_pick.get(), Some(arrows));
+
+        assert_eq!(turns.advance(), AwaitingCommand);
+        assert_eq!(turns.submit(Command::Again), Some(TurnComplete));
+        assert_eq!(count(), initial_count - 2);
+        assert_eq!(fuse_time(&dungeon, AFTER, Daemon::Swander), after_time - 2);
+    }
+
+    #[test]
+    fn cancelling_either_throw_prompt_restores_history_without_spending_the_action() {
+        let dungeon = prepared(111);
+        let ui = UiState::new();
+        let mut turns = TurnLoop::new(&dungeon, &ui, &|| false);
+        play(&mut turns, Command::Rest);
+        let pack = dungeon.player.pack();
+        let after_time = fuse_time(&dungeon, AFTER, Daemon::Swander);
+
+        assert_eq!(turns.advance(), AwaitingCommand);
+        assert_eq!(turns.submit(Command::Throw), Some(AwaitingThrowDirection));
+        assert_eq!(
+            turns.submit_throw_direction(ThrowDirectionInput::Cancel),
+            Some(ActionComplete)
+        );
+        assert_eq!(dungeon.command_state.last_comm.get(), Command::Rest);
+
+        assert_eq!(turns.advance(), AwaitingCommand);
+        assert_eq!(turns.submit(Command::Throw), Some(AwaitingThrowDirection));
+        assert_eq!(
+            turns.submit_throw_direction(ThrowDirectionInput::Choose(Direction::East)),
+            Some(AwaitingThrowItem)
+        );
+        assert_eq!(
+            turns.submit_throw_item(ThrowItemInput::Cancel),
+            Some(ActionComplete)
+        );
+        assert_eq!(dungeon.command_state.last_comm.get(), Command::Rest);
+        assert_eq!(dungeon.command_state.last_dir.get(), Direction::None);
+        assert_eq!(dungeon.player.pack(), pack);
+        assert_eq!(fuse_time(&dungeon, AFTER, Daemon::Swander), after_time);
+        play(&mut turns, Command::Rest);
+    }
+
+    #[test]
+    fn throw_applies_confusion_before_waiting_for_an_item() {
+        let dungeon = prepared(111);
+        let control = prepared(111);
+        let ui = UiState::new();
+        let mut turns = TurnLoop::new(&dungeon, &ui, &|| false);
+        assert_eq!(turns.advance(), AwaitingCommand);
+        assert_eq!(turns.submit(Command::Throw), Some(AwaitingThrowDirection));
+        // Seed after the before-turn effects so the only subsequent RNG use
+        // is direction adjustment on the supplied dungeon.
+        for game in [&dungeon, &control] {
+            game.player.add_flag(MonsterFlags::HUH);
+            game.random.lock().unwrap().set_seed(12345);
+        }
+        let expected = choose_direction(&control, Direction::East);
+        assert_eq!(
+            turns.submit_throw_direction(ThrowDirectionInput::Choose(Direction::East)),
+            Some(AwaitingThrowItem)
+        );
+        assert!(matches!(turns.phase, TurnPhase::ThrowItem { choice, .. } if choice == expected));
+        assert_eq!(dungeon.command_state.last_dir.get(), Direction::East);
+        assert_eq!(
+            turns.submit_throw_item(ThrowItemInput::List),
+            Some(ShowThrowInventory)
+        );
+        assert_eq!(turns.advance(), AwaitingThrowItem);
+        assert_eq!(
+            turns.submit_throw_item(ThrowItemInput::Cancel),
+            Some(ActionComplete)
+        );
+        assert_eq!(
+            dungeon.random.lock().unwrap().rnd(1000),
             control.random.lock().unwrap().rnd(1000)
         );
     }

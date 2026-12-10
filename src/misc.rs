@@ -8,10 +8,10 @@ use crate::entity::chase::runto;
 use crate::game::globals::ObjInfo;
 use crate::game::globals;
 use crate::item::item_type::{ItemFilter, ItemType};
-use crate::item::pack::{get_item_id, leave_pack_id, reset_last};
+use crate::item::pack::{get_item_id, leave_pack_id};
 use crate::rnd::Random;
 use crate::ui::input::read_command;
-use crate::ui::output::{addmsg_str, msg_str};
+use crate::ui::output::msg_str;
 use glam::IVec2;
 use std::sync::atomic::Ordering;
 
@@ -273,18 +273,24 @@ pub fn aggravate(random: &mut Random) {
 /// Whether the object `id` is currently equipped (worn/wielded), announcing so
 /// when it is.
 pub fn is_current_id(id: crate::item::arena::ThingId) -> bool {
-    let eq = DUNGEON.player.equipment();
+    is_current_id_in(id, &DUNGEON, &crate::ui::terminal::UI)
+}
+
+pub(crate) fn is_current_id_in(
+    id: crate::item::arena::ThingId,
+    dungeon: &crate::dungeon::Dungeon,
+    ui: &crate::ui::terminal::UiState,
+) -> bool {
+    let eq = dungeon.player.equipment();
     if eq.armor_id() == Some(id)
         || eq.weapon_id() == Some(id)
         || eq.left_ring_id() == Some(id)
         || eq.right_ring_id() == Some(id)
     {
-        {
-            if terse == 0 {
-                addmsg_str("That's already ");
-            }
-            msg_str("in use");
+        if terse == 0 {
+            crate::ui::output::addmsg_str_in(ui, "That's already ");
         }
+        crate::ui::output::msg_str_in(ui, "in use");
         return true;
     }
     false
@@ -305,15 +311,7 @@ pub fn get_dir(command_state: &crate::command_dispatch::CommandState) -> Option<
                     break direction;
                 }
                 Command::Escape => {
-                    command_state.last_dir.set(crate::direction::Direction::None);
-                    reset_last(
-                        command_state.l_last_comm.get(),
-                        command_state.l_last_dir.get(),
-                        command_state.l_last_pick.get(),
-                        &command_state.last_comm,
-                        &command_state.last_dir,
-                        &command_state.last_pick,
-                    );
+                    command_state.restore_command_history();
                     return None;
                 }
                 _ => {
@@ -326,14 +324,21 @@ pub fn get_dir(command_state: &crate::command_dispatch::CommandState) -> Option<
         direction
     };
 
-    // Acquire RNG only after all prompts have finished.
-    let mut choice = crate::direction::DirectionChoice::new(direction);
-    if player_has(MonsterFlags::HUH) {
-        let mut random = DUNGEON.random.lock().unwrap();
-        confuse_direction(&mut choice, &mut random);
-    }
+    let choice = choose_direction(&DUNGEON, direction);
     crate::ui::terminal::UI.set_mpos(0);
     Some(choice)
+}
+
+pub(crate) fn choose_direction(
+    dungeon: &crate::dungeon::Dungeon,
+    direction: crate::direction::Direction,
+) -> crate::direction::DirectionChoice {
+    let mut choice = crate::direction::DirectionChoice::new(direction);
+    if dungeon.player.has_flag(MonsterFlags::HUH) {
+        let mut random = dungeon.random.lock().unwrap();
+        confuse_direction(&mut choice, &mut random);
+    }
+    choice
 }
 
 fn confuse_direction(choice: &mut crate::direction::DirectionChoice, random: &mut Random) {

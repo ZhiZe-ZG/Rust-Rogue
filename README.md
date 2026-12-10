@@ -29,7 +29,7 @@ The CLI is defined in [src/command_line_parameter.rs](src/command_line_parameter
 
 ## Turn loop
 
-[The turn loop](src/turn.rs) requests typed commands and repeat-count digits from the caller. It keeps the current action budget across input waits and yields after each automatic action. The terminal and scripted tests use the same driver. Prompts inside individual commands, such as choosing a throw direction or item, still use the existing blocking input path.
+[The turn loop](src/turn.rs) requests typed commands and repeat-count digits from the caller. It keeps the current action budget across input waits and yields after each automatic action. The terminal and scripted tests use the same driver. Throw pauses for a direction and then a pack item. Listing inventory keeps the throw pending, and cancelling returns to command input without spending the action. Other commands still use the existing blocking prompts.
 
 ## Rust global variable inventory
 

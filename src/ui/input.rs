@@ -102,6 +102,46 @@ pub(crate) fn read_command() -> Command {
     decode_key_event(read_key_event())
 }
 
+pub(crate) fn read_throw_direction() -> crate::turn::ThrowDirectionInput {
+    use crate::turn::ThrowDirectionInput;
+    match read_command() {
+        Command::Move(direction) | Command::Run(direction) | Command::RunPrefix(direction) => {
+            ThrowDirectionInput::Choose(direction)
+        }
+        Command::Escape => ThrowDirectionInput::Cancel,
+        _ => ThrowDirectionInput::Invalid,
+    }
+}
+
+pub(crate) fn read_throw_item(dungeon: &crate::dungeon::Dungeon) -> crate::turn::ThrowItemInput {
+    use crate::turn::ThrowItemInput;
+    crate::ui::output::msg_str("which object do you want to throw? (* for list): ");
+    match readchar() {
+        ESCAPE => ThrowItemInput::Cancel,
+        ch if ch == b'*' as i32 => ThrowItemInput::List,
+        ch => {
+            let letter = ch as u8;
+            crate::item::pack::pack_item_at(dungeon, letter)
+                .map_or(ThrowItemInput::Invalid(letter), ThrowItemInput::Select)
+        }
+    }
+}
+
+pub(crate) fn show_throw_inventory(dungeon: &crate::dungeon::Dungeon) {
+    use crate::item::item_type::{ItemFilter, ItemType};
+    let arm_names = dungeon.arm_info.read().unwrap().clone();
+    let pot_names = dungeon.pot_info.read().unwrap().clone();
+    let ring_names = dungeon.ring_info.read().unwrap().clone();
+    let scr_names = dungeon.scr_info.read().unwrap().clone();
+    let weap_names = dungeon.weap_info.read().unwrap().clone();
+    let ws_names = dungeon.ws_info.read().unwrap().clone();
+    crate::item::pack::inventory(
+        &dungeon.player.pack(), ItemFilter::Category(ItemType::WEAPON), dungeon,
+        &terminal::UI.msg_esc, crate::game::globals::terse, true, &arm_names, &pot_names,
+        &ring_names, &scr_names, &weap_names, &ws_names,
+    );
+}
+
 fn read_key_event() -> KeyEvent {
     crate::ui::output::render_pending();
     let Some(event) = terminal::UI.get_key_event() else {

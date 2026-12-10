@@ -18,7 +18,7 @@ use crate::item::rings::{ring_off, ring_on};
 use crate::item::scrolls::read_scroll;
 use crate::item::sticks::do_zap;
 use crate::item::things::{drop, inv_name_id};
-use crate::item::weapons::{init_weapon, missile, wield};
+use crate::item::weapons::{init_weapon, wield};
 use crate::dungeon::{Dungeon, DUNGEON};
 use crate::ui::terminal::UiState;
 use crate::misc::{eat, get_dir};
@@ -141,6 +141,13 @@ impl CommandState {
         self.last_pick.set(None);
     }
 
+    pub(crate) fn restore_command_history(&self) {
+        crate::item::pack::reset_last(
+            self.l_last_comm.get(), self.l_last_dir.get(), self.l_last_pick.get(),
+            &self.last_comm, &self.last_dir, &self.last_pick,
+        );
+    }
+
     fn cancel_repetition(&self) {
         self.count.store(0, Ordering::Relaxed);
         self.again.store(0, Ordering::Relaxed);
@@ -197,8 +204,13 @@ fn cstr_at(s: &str) -> String {
     s.to_owned()
 }
 
-/// Execute a selected command and return the tile code for any pending pickup.
-pub(crate) fn execute_command(dungeon: &Dungeon, ui: &UiState, mut command: Command) -> Option<u8> {
+pub(crate) enum CommandResult {
+    Complete { pickup: Option<u8> },
+    Throw,
+}
+
+/// Execute a selected command, or return a prompt-driven action to the turn loop.
+pub(crate) fn execute_command(dungeon: &Dungeon, ui: &UiState, mut command: Command) -> CommandResult {
     let command_state = &dungeon.command_state;
     let mut pickup = None;
     if command_state.count.load(Ordering::Relaxed) != 0 && command_state.running.load(Ordering::Relaxed) == 0 {
@@ -329,27 +341,7 @@ pub(crate) fn execute_command(dungeon: &Dungeon, ui: &UiState, mut command: Comm
                     command_state.after.store(false as u8, Ordering::Relaxed);
                 }
             }
-            Command::Throw => {
-                if let Some(choice) = get_dir(command_state) {
-                    missile(
-                        choice.delta.y,
-                        choice.delta.x,
-                        &command_state.has_hit,
-                        &mut dungeon.random.lock().unwrap(),
-                        dungeon, terse, &weap_names, &command_state.after, command_state.again.load(Ordering::Relaxed),
-                        &dungeon.player.inpack, command_state.l_last_comm.get(), command_state.l_last_dir.get(), command_state.l_last_pick.get(),
-                        &command_state.last_comm, &command_state.last_dir, &command_state.last_pick,
-                        &ui.mpos, &ui.msg_esc,
-                        &dungeon.player.pack_used, true, &arm_names, &pot_names,
-                        &ring_names, &scr_names, &ws_names,
-                        &command_state.count, &dungeon.player.quiet, &command_state.to_death,
-                        &command_state.kamikaze, &command_state.vf_hit, dungeon.fight_flush_atomic(),
-                        &dungeon.monster_info, &e_levels, &dungeon.player.max_stats,
-                    );
-                } else {
-                    command_state.after.store(false as u8, Ordering::Relaxed);
-                }
-            }
+            Command::Throw => return CommandResult::Throw,
             Command::Again => {
                 if command_state.last_comm.get() == Command::UnknownKey {
                     output::msg_str_in(ui, "you haven't typed a command yet");
@@ -689,7 +681,7 @@ pub(crate) fn execute_command(dungeon: &Dungeon, ui: &UiState, mut command: Comm
         }
         break; // Fall out of the dispatch loop; C's `break` out of switch.
     }
-    pickup
+    CommandResult::Complete { pickup }
 }
 
 /// Ordinary signed arithmetic retains checked-debug / wrapping-release behavior.

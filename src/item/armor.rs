@@ -2,7 +2,7 @@
 //!
 //! Ported from `src/c/armor.c` to Rust.
 use crate::command::Command;
-use crate::daemon::{do_daemons, do_fuses};
+use crate::daemon::{run_daemons_in, run_fuses_in};
 use crate::direction::Direction;
 use crate::dungeon::Dungeon;
 use crate::entity::player::{ObjectFlags, Stats};
@@ -119,10 +119,14 @@ pub fn take_off(
 
 /// Advances daemon and fuse queues as a deliberate no-op turn.
 pub fn waste_time(random: &mut Random) {
-    do_daemons(spread(1, random), random);
-    do_fuses(spread(1, random), random);
-    do_daemons(spread(2, random), random);
-    do_fuses(spread(2, random), random);
+    waste_time_in(random, &crate::dungeon::DUNGEON, &crate::ui::terminal::UI);
+}
+
+pub(crate) fn waste_time_in(random: &mut Random, dungeon: &Dungeon, ui: &crate::ui::terminal::UiState) {
+    run_daemons_in(dungeon, ui, spread(1, random), random);
+    run_fuses_in(dungeon, ui, spread(1, random), random);
+    run_daemons_in(dungeon, ui, spread(2, random), random);
+    run_fuses_in(dungeon, ui, spread(2, random), random);
 }
 
 /// Rust the given armor if it is a legal kind to rust.

@@ -15,7 +15,7 @@ use crate::machdep::{init_check, setup, SCOREFILE, SCOREFILE_ENABLED};
 use crate::options::parse_opts;
 use crate::rip::score;
 use crate::save::{restore, RestoreError};
-use crate::ui::input::{read_command, readchar, wait_for};
+use crate::ui::input::{read_command, read_throw_direction, read_throw_item, readchar, show_throw_inventory, wait_for};
 use crate::ui::output::{self, msg_str, status};
 use crate::ui::terminal;
 use crate::turn::{TurnLoop, TurnProgress};
@@ -202,6 +202,14 @@ pub fn main_loop_step() {
         progress = match progress {
             TurnProgress::AwaitingCommand | TurnProgress::AwaitingRepeatCount => {
                 turns.submit(read_command()).expect("turn loop is waiting for input")
+            }
+            TurnProgress::AwaitingThrowDirection => turns.submit_throw_direction(read_throw_direction())
+                .expect("turn loop is waiting for a throw direction"),
+            TurnProgress::AwaitingThrowItem => turns.submit_throw_item(read_throw_item(&DUNGEON))
+                .expect("turn loop is waiting for a throw item"),
+            TurnProgress::ShowThrowInventory => {
+                show_throw_inventory(&DUNGEON);
+                turns.advance()
             }
             TurnProgress::ActionComplete | TurnProgress::TurnComplete => turns.advance(),
             TurnProgress::Finished => break,
