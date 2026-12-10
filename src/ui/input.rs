@@ -2,10 +2,12 @@
 //!
 //! Crossterm decodes terminal escape sequences into [`KeyCode`] values. This
 //! module keeps the small legacy integer adapter used by prompts and helpers,
-//! while the command loop consumes complete [`KeyEvent`] values directly.
+//! while the command loop receives typed [`Command`] values.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use crate::command::Command;
+use crate::direction::Direction;
 use crate::ui::terminal;
 
 const ESCAPE: i32 = 27;
@@ -95,8 +97,12 @@ pub fn wait_for(ch: char) {
     }
 }
 
-/// Read a Crossterm event without flattening its key code or modifiers.
-pub(crate) fn read_key_event() -> KeyEvent {
+/// Read a player command from the terminal.
+pub(crate) fn read_command() -> Command {
+    decode_key_event(read_key_event())
+}
+
+fn read_key_event() -> KeyEvent {
     crate::ui::output::render_pending();
     let Some(event) = terminal::UI.get_key_event() else {
         return KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
@@ -110,4 +116,218 @@ pub(crate) fn read_key_event() -> KeyEvent {
     }
 
     event
+}
+
+/// Map a terminal key and its modifiers to a player command.
+pub fn decode_key_event(event: KeyEvent) -> Command {
+    match event.code {
+        KeyCode::Char(character) => {
+            if event.modifiers.contains(KeyModifiers::CONTROL) {
+                return match character.to_ascii_lowercase() {
+                    'a' => Command::WizardUp,
+                    'b' => Command::RunPrefix(Direction::SouthWest),
+                    'c' => Command::UnknownKey,
+                    'd' => Command::WizardDown,
+                    'e' => Command::WizardFood,
+                    'f' => Command::WizardMap,
+                    'g' => Command::WizardInventory,
+                    'h' => Command::RunPrefix(Direction::West),
+                    'i' => Command::WizardGear,
+                    'j' => Command::RunPrefix(Direction::South),
+                    'k' => Command::RunPrefix(Direction::North),
+                    'l' => Command::RunPrefix(Direction::East),
+                    'n' => Command::RunPrefix(Direction::SouthEast),
+                    'p' => Command::MessageHistory,
+                    'r' => Command::Refresh,
+                    't' => Command::WizardTeleport,
+                    'u' => Command::RunPrefix(Direction::NorthEast),
+                    'w' => Command::WizardIdentify,
+                    'x' => Command::WizardToggleSee,
+                    'y' => Command::RunPrefix(Direction::NorthWest),
+                    '~' => Command::WizardCharge,
+                    _ => Command::UnknownKey,
+                };
+            }
+            if event
+                .modifiers
+                .intersects(KeyModifiers::ALT | KeyModifiers::SUPER)
+            {
+                return Command::UnknownKey;
+            }
+            let shifted =
+                event.modifiers.contains(KeyModifiers::SHIFT) || character.is_ascii_uppercase();
+            match character.to_ascii_lowercase() {
+                '0'..='9' => Command::Digit(character as u8 - b'0'),
+                ',' => Command::Pickup,
+                '!' => Command::Shell,
+                'h' => movement(Direction::West, shifted),
+                'j' => movement(Direction::South, shifted),
+                'k' => movement(Direction::North, shifted),
+                'l' => movement(Direction::East, shifted),
+                'y' => movement(Direction::NorthWest, shifted),
+                'u' => movement(Direction::NorthEast, shifted),
+                'b' => movement(Direction::SouthWest, shifted),
+                'n' => movement(Direction::SouthEast, shifted),
+                'f' => {
+                    if shifted {
+                        Command::FireKamikaze
+                    } else {
+                        Command::Fire
+                    }
+                }
+                't' => {
+                    if shifted {
+                        Command::TakeOff
+                    } else {
+                        Command::Throw
+                    }
+                }
+                'a' => Command::Again,
+                'q' => {
+                    if shifted {
+                        Command::Quit
+                    } else {
+                        Command::Quaff
+                    }
+                }
+                'i' => {
+                    if shifted {
+                        Command::InventorySelect
+                    } else {
+                        Command::Inventory
+                    }
+                }
+                'd' => {
+                    if shifted {
+                        Command::Discover
+                    } else {
+                        Command::Drop
+                    }
+                }
+                'r' => {
+                    if shifted {
+                        Command::RingOff
+                    } else {
+                        Command::ReadScroll
+                    }
+                }
+                'e' => Command::Eat,
+                'w' => {
+                    if shifted {
+                        Command::Wear
+                    } else {
+                        Command::Wield
+                    }
+                }
+                'p' => {
+                    if shifted {
+                        Command::RingOn
+                    } else {
+                        Command::UnknownKey
+                    }
+                }
+                'o' => Command::Options,
+                'c' => {
+                    if shifted {
+                        Command::WizardCreate
+                    } else {
+                        Command::Call
+                    }
+                }
+                '>' => Command::Descend,
+                '<' => Command::Ascend,
+                '?' => Command::Help,
+                '/' => Command::Identify,
+                's' => {
+                    if shifted {
+                        Command::Save
+                    } else {
+                        Command::Search
+                    }
+                }
+                'z' => Command::Zap,
+                'v' => Command::Version,
+                '.' => Command::Rest,
+                ' ' => Command::Space,
+                '^' => Command::FindTrap,
+                '+' => Command::WizardToggle,
+                'm' => Command::MoveOn,
+                ')' => Command::CurrentWeapon,
+                ']' => Command::CurrentArmor,
+                '=' => Command::CurrentRings,
+                '@' => Command::Status,
+                '|' => Command::WizardPosition,
+                '$' => Command::WizardInpack,
+                '*' => Command::WizardList,
+                _ if character.is_ascii() => Command::UnknownKey,
+                _ => Command::UnknownKey,
+            }
+        }
+        KeyCode::Left => navigation_command(Direction::West, event.modifiers),
+        KeyCode::Down => navigation_command(Direction::South, event.modifiers),
+        KeyCode::Up => navigation_command(Direction::North, event.modifiers),
+        KeyCode::Right => navigation_command(Direction::East, event.modifiers),
+        KeyCode::Home => navigation_command(Direction::NorthWest, event.modifiers),
+        KeyCode::PageUp => navigation_command(Direction::NorthEast, event.modifiers),
+        KeyCode::End => navigation_command(Direction::SouthWest, event.modifiers),
+        KeyCode::PageDown => navigation_command(Direction::SouthEast, event.modifiers),
+        KeyCode::Esc => Command::Escape,
+        KeyCode::Tab => Command::WizardGear,
+        _ => Command::UnknownKey,
+    }
+}
+
+const fn movement(direction: Direction, run: bool) -> Command {
+    if run {
+        Command::Run(direction)
+    } else {
+        Command::Move(direction)
+    }
+}
+
+fn navigation_command(direction: Direction, modifiers: KeyModifiers) -> Command {
+    if modifiers.intersects(KeyModifiers::SHIFT | KeyModifiers::CONTROL) {
+        Command::RunPrefix(direction)
+    } else {
+        Command::Move(direction)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_events_map_to_commands_with_modifiers() {
+        let event = |code, modifiers| KeyEvent::new(code, modifiers);
+
+        assert_eq!(
+            decode_key_event(event(KeyCode::Char('h'), KeyModifiers::NONE)),
+            Command::Move(Direction::West)
+        );
+        assert_eq!(
+            decode_key_event(event(KeyCode::Char('H'), KeyModifiers::SHIFT)),
+            Command::Run(Direction::West)
+        );
+        assert_eq!(
+            decode_key_event(event(KeyCode::Char('j'), KeyModifiers::CONTROL)),
+            Command::RunPrefix(Direction::South)
+        );
+        assert_eq!(
+            decode_key_event(event(KeyCode::Char('q'), KeyModifiers::SHIFT)),
+            Command::Quit
+        );
+        assert_eq!(
+            decode_key_event(event(KeyCode::Left, KeyModifiers::NONE)),
+            Command::Move(Direction::West)
+        );
+        assert_eq!(
+            decode_key_event(event(KeyCode::Left, KeyModifiers::SHIFT)),
+            Command::RunPrefix(Direction::West)
+        );
+        assert_eq!(
+            decode_key_event(event(KeyCode::F(1), KeyModifiers::NONE)),
+            Command::UnknownKey
+        );
+    }
 }

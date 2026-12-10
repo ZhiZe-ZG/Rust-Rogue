@@ -21,7 +21,7 @@ use crate::options::parse_opts;
 use crate::rip::score;
 use crate::rnd::RNG;
 use crate::save::{restore, RestoreError};
-use crate::ui::input::{readchar, wait_for};
+use crate::ui::input::{read_command, readchar, wait_for};
 use crate::ui::output::{self, msg_str, status};
 use crate::ui::terminal;
 use crate::wizard::set_wizard_mode;
@@ -261,7 +261,9 @@ unsafe fn main_loop_step_impl(playing: &AtomicU8) {
     DUNGEON.lamp_history.set(hero_pos, roomin(hero_pos, &DUNGEON));
     start_daemon(Daemon::UiRender, 0, AFTER);
     Daemon::UiRender.run(0, &mut RNG.lock().unwrap());
-    run_playing_loop(playing, exit_requested, || do_command(&DUNGEON.command_state));
+    run_playing_loop(playing, exit_requested, || {
+        do_command(&DUNGEON.command_state, read_command)
+    });
 }
 
 fn run_playing_loop(playing: &AtomicU8, exit: impl Fn() -> bool, mut command: impl FnMut()) {

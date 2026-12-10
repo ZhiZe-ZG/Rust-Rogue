@@ -10,7 +10,7 @@ use crate::game::globals;
 use crate::item::item_type::{ItemFilter, ItemType};
 use crate::item::pack::{get_item_id, leave_pack_id, reset_last};
 use crate::rnd::{Random, RNG};
-use crate::ui::input::read_key_event;
+use crate::ui::input::read_command;
 use crate::ui::output::{addmsg_str, msg_str};
 use glam::IVec2;
 use std::sync::atomic::Ordering;
@@ -298,7 +298,7 @@ pub unsafe fn get_dir(command_state: &crate::command_dispatch::CommandState) -> 
             msg_str("which direction? ");
         }
         let direction = loop {
-            match Command::from_key_event(read_key_event()) {
+            match read_command() {
                 Command::Move(direction)
                 | Command::Run(direction)
                 | Command::RunPrefix(direction) => {

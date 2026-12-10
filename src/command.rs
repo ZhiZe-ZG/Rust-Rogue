@@ -1,4 +1,4 @@
-//! Player command vocabulary and key decoding.
+//! Player command vocabulary and repeat rules.
 //!
 //! Ported from `src/c/command.c` to Rust.
 //!
@@ -9,7 +9,6 @@
 //! See the file LICENSE.TXT for full copyright and licensing information.
 
 use crate::direction::Direction;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 /// A command key interpreted by the main dispatcher.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -95,164 +94,6 @@ impl Command {
         (command, count)
     }
 
-    pub fn from_key_event(event: KeyEvent) -> Self {
-        match event.code {
-            KeyCode::Char(character) => {
-                if event.modifiers.contains(KeyModifiers::CONTROL) {
-                    return match character.to_ascii_lowercase() {
-                        'a' => Self::WizardUp,
-                        'b' => Self::RunPrefix(Direction::SouthWest),
-                        'c' => Self::UnknownKey,
-                        'd' => Self::WizardDown,
-                        'e' => Self::WizardFood,
-                        'f' => Self::WizardMap,
-                        'g' => Self::WizardInventory,
-                        'h' => Self::RunPrefix(Direction::West),
-                        'i' => Self::WizardGear,
-                        'j' => Self::RunPrefix(Direction::South),
-                        'k' => Self::RunPrefix(Direction::North),
-                        'l' => Self::RunPrefix(Direction::East),
-                        'n' => Self::RunPrefix(Direction::SouthEast),
-                        'p' => Self::MessageHistory,
-                        'r' => Self::Refresh,
-                        't' => Self::WizardTeleport,
-                        'u' => Self::RunPrefix(Direction::NorthEast),
-                        'w' => Self::WizardIdentify,
-                        'x' => Self::WizardToggleSee,
-                        'y' => Self::RunPrefix(Direction::NorthWest),
-                        '~' => Self::WizardCharge,
-                        _ => Self::UnknownKey,
-                    };
-                }
-                if event
-                    .modifiers
-                    .intersects(KeyModifiers::ALT | KeyModifiers::SUPER)
-                {
-                    return Self::UnknownKey;
-                }
-                let shifted =
-                    event.modifiers.contains(KeyModifiers::SHIFT) || character.is_ascii_uppercase();
-                match character.to_ascii_lowercase() {
-                    '0'..='9' => Self::Digit(character as u8 - b'0'),
-                    ',' => Self::Pickup,
-                    '!' => Self::Shell,
-                    'h' => movement(Direction::West, shifted),
-                    'j' => movement(Direction::South, shifted),
-                    'k' => movement(Direction::North, shifted),
-                    'l' => movement(Direction::East, shifted),
-                    'y' => movement(Direction::NorthWest, shifted),
-                    'u' => movement(Direction::NorthEast, shifted),
-                    'b' => movement(Direction::SouthWest, shifted),
-                    'n' => movement(Direction::SouthEast, shifted),
-                    'f' => {
-                        if shifted {
-                            Self::FireKamikaze
-                        } else {
-                            Self::Fire
-                        }
-                    }
-                    't' => {
-                        if shifted {
-                            Self::TakeOff
-                        } else {
-                            Self::Throw
-                        }
-                    }
-                    'a' => Self::Again,
-                    'q' => {
-                        if shifted {
-                            Self::Quit
-                        } else {
-                            Self::Quaff
-                        }
-                    }
-                    'i' => {
-                        if shifted {
-                            Self::InventorySelect
-                        } else {
-                            Self::Inventory
-                        }
-                    }
-                    'd' => {
-                        if shifted {
-                            Self::Discover
-                        } else {
-                            Self::Drop
-                        }
-                    }
-                    'r' => {
-                        if shifted {
-                            Self::RingOff
-                        } else {
-                            Self::ReadScroll
-                        }
-                    }
-                    'e' => Self::Eat,
-                    'w' => {
-                        if shifted {
-                            Self::Wear
-                        } else {
-                            Self::Wield
-                        }
-                    }
-                    'p' => {
-                        if shifted {
-                            Self::RingOn
-                        } else {
-                            Self::UnknownKey
-                        }
-                    }
-                    'o' => Self::Options,
-                    'c' => {
-                        if shifted {
-                            Self::WizardCreate
-                        } else {
-                            Self::Call
-                        }
-                    }
-                    '>' => Self::Descend,
-                    '<' => Self::Ascend,
-                    '?' => Self::Help,
-                    '/' => Self::Identify,
-                    's' => {
-                        if shifted {
-                            Self::Save
-                        } else {
-                            Self::Search
-                        }
-                    }
-                    'z' => Self::Zap,
-                    'v' => Self::Version,
-                    '.' => Self::Rest,
-                    ' ' => Self::Space,
-                    '^' => Self::FindTrap,
-                    '+' => Self::WizardToggle,
-                    'm' => Self::MoveOn,
-                    ')' => Self::CurrentWeapon,
-                    ']' => Self::CurrentArmor,
-                    '=' => Self::CurrentRings,
-                    '@' => Self::Status,
-                    '|' => Self::WizardPosition,
-                    '$' => Self::WizardInpack,
-                    '*' => Self::WizardList,
-                    _ if character.is_ascii() => Self::UnknownKey,
-                    _ => Self::UnknownKey,
-                }
-            }
-            KeyCode::Left => navigation_command(Direction::West, event.modifiers),
-            KeyCode::Down => navigation_command(Direction::South, event.modifiers),
-            KeyCode::Up => navigation_command(Direction::North, event.modifiers),
-            KeyCode::Right => navigation_command(Direction::East, event.modifiers),
-            KeyCode::Home => navigation_command(Direction::NorthWest, event.modifiers),
-            KeyCode::PageUp => navigation_command(Direction::NorthEast, event.modifiers),
-            KeyCode::End => navigation_command(Direction::SouthWest, event.modifiers),
-            KeyCode::PageDown => navigation_command(Direction::SouthEast, event.modifiers),
-            KeyCode::Esc => Self::Escape,
-            KeyCode::Tab => Self::WizardGear,
-            _ => Self::UnknownKey,
-        }
-    }
-
     pub(crate) fn illegal_command_name(self) -> String {
         format!("{self:?}")
     }
@@ -279,62 +120,11 @@ impl Command {
     }
 }
 
-const fn movement(direction: Direction, run: bool) -> Command {
-    if run {
-        Command::Run(direction)
-    } else {
-        Command::Move(direction)
-    }
-}
-
-fn navigation_command(direction: Direction, modifiers: KeyModifiers) -> Command {
-    if modifiers.intersects(KeyModifiers::SHIFT | KeyModifiers::CONTROL) {
-        Command::RunPrefix(direction)
-    } else {
-        Command::Move(direction)
-    }
-}
-
 #[cfg(test)]
 mod command_type_tests {
     use super::Command;
     use crate::direction::Direction;
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use glam::IVec2;
-
-    #[test]
-    fn key_events_map_to_commands_with_modifiers() {
-        let event = |code, modifiers| KeyEvent::new(code, modifiers);
-
-        assert_eq!(
-            Command::from_key_event(event(KeyCode::Char('h'), KeyModifiers::NONE)),
-            Command::Move(Direction::West)
-        );
-        assert_eq!(
-            Command::from_key_event(event(KeyCode::Char('H'), KeyModifiers::SHIFT)),
-            Command::Run(Direction::West)
-        );
-        assert_eq!(
-            Command::from_key_event(event(KeyCode::Char('j'), KeyModifiers::CONTROL)),
-            Command::RunPrefix(Direction::South)
-        );
-        assert_eq!(
-            Command::from_key_event(event(KeyCode::Char('q'), KeyModifiers::SHIFT)),
-            Command::Quit
-        );
-        assert_eq!(
-            Command::from_key_event(event(KeyCode::Left, KeyModifiers::NONE)),
-            Command::Move(Direction::West)
-        );
-        assert_eq!(
-            Command::from_key_event(event(KeyCode::Left, KeyModifiers::SHIFT)),
-            Command::RunPrefix(Direction::West)
-        );
-        assert_eq!(
-            Command::from_key_event(event(KeyCode::F(1), KeyModifiers::NONE)),
-            Command::UnknownKey
-        );
-    }
 
     #[test]
     fn illegal_command_label_uses_command_name() {

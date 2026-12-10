@@ -208,7 +208,7 @@ fn cstr_at(s: &str) -> String {
 /// Message state is owned by `crate::ui::terminal::UI`.
 /// Repeat counts and command history are owned by the supplied `CommandState`.
 /// Wizard mode is queried and updated through `crate::wizard` accessors.
-pub(crate) unsafe fn do_command(command_state: &CommandState) {
+pub(crate) unsafe fn do_command(command_state: &CommandState, mut read_input: impl FnMut() -> Command) {
     let mut ntimes = initial_move_budget(player_has(MonsterFlags::HASTE));
 
     /*
@@ -242,510 +242,16 @@ pub(crate) unsafe fn do_command(command_state: &CommandState) {
         if !((running != 0 || command_state.count.load(Ordering::Relaxed) != 0) && DUNGEON.jump_atomic().load(Ordering::Relaxed) != 0) {
             output::refresh(); // Draw screen
         }
-        let mut pickup = None;
         after = true as u8;
 
-        /*
-         * Read command or continue run
-         */
-        let (mut command, can_dispatch) = read_command(command_state);
+        let action = select_turn_action(command_state, &mut read_input);
         if crate::startup::exit_requested() {
             return;
         }
-        if can_dispatch {
-            /*
-             * execute a command
-             */
-            if command_state.count.load(Ordering::Relaxed) != 0 && running == 0 {
-                command_state.count.fetch_sub(1, Ordering::Relaxed);
-            }
-            if !matches!(command, Command::Again | Command::Escape)
-                && running == 0
-                && command_state.count.load(Ordering::Relaxed) == 0
-                && to_death == 0
-            {
-                command_state.remember_command(command);
-            }
-
-            // ── Command dispatch ────────────────────────────────────────────
-            // The C code uses `goto over` from a few arms; we emulate it with
-            // a labelled loop: arms that re-dispatch set `ch` and `continue`.
-            'dispatch: loop {
-                // Item/UI callbacks may mutate the live metadata. Never lend
-                // those tables across a reentrant command.
-                let arm_names = (&*(&raw const arm_info)).clone();
-                let pot_names = (&*(&raw const pot_info)).clone();
-                let ring_names = (&*(&raw const ring_info)).clone();
-                let scr_names = (&*(&raw const scr_info)).clone();
-                let weap_names = (&*(&raw const weap_info)).clone();
-                let ws_names = (&*(&raw const ws_info)).clone();
-                match command {
-                    Command::Pickup => {
-                        let hero = hero_pos();
-                        let mut found_obj: Option<ThingId> = None;
-                        for obj in crate::game::item_ids() {
-                            if crate::item::arena::with_object(&DUNGEON.objects, obj, |o| {
-                                o.o_pos.y == hero.y && o.o_pos.x == hero.x
-                            })
-                            .unwrap_or(false)
-                            {
-                                found_obj = Some(obj);
-                                break;
-                            }
-                        }
-
-                        if let Some(obj) = found_obj {
-                            if levit_check() == 0 {
-                                let code =
-                                    crate::item::arena::with_object(&DUNGEON.objects, obj, |o| o.o_type.code())
-                                        .unwrap_or(0);
-                                pick_up(code as u8, &DUNGEON, &DUNGEON.player.inpack, command_state.move_on.get(),
-                                    &DUNGEON.player.pack_used, &DUNGEON.player.purse, terse, true,
-                                    &arm_names, &pot_names, &ring_names, &scr_names,
-                                    &weap_names, &ws_names);
-                            }
-                        } else {
-                            if terse == 0 {
-                                addmsg_str("there is ");
-                            }
-                            addmsg_str("nothing here");
-                            if terse == 0 {
-                                addmsg_str(" to pick up");
-                            }
-                            endmsg();
-                        }
-                    }
-                    Command::Shell => shell(),
-                    Command::Move(direction) => {
-                        let movement_delta = direction.delta();
-                        pickup = do_move(
-                            movement_delta.y, movement_delta.x, &DUNGEON,
-                            &mut RNG.lock().unwrap(), &command_state.firstmove, &command_state.no_move,
-                            &raw mut after, &raw mut running, &raw mut to_death,
-                            DUNGEON.passgo_atomic(), &command_state.runch, &DUNGEON.lamp_history,
-                            &command_state.count, &command_state.no_command,
-                            &DUNGEON.group, &raw mut has_hit, &raw const weap_info,
-                            &terse, &DUNGEON.player.max_stats, &DUNGEON.player.quiet,
-                            &raw mut kamikaze, &raw mut vf_hit, DUNGEON.fight_flush_atomic(),
-                            &raw mut monsters, &e_levels,
-                            DUNGEON.jump_atomic(),
-                            DUNGEON.see_floor_atomic(),
-                            &command_state.door_stop,
-                        );
-                    }
-                    Command::Run(direction) => do_run(
-                        direction, &raw mut running, &raw mut after, &command_state.runch,
-                    ),
-                    Command::RunPrefix(direction) => {
-                        begin_run_prefix(&command_state.firstmove, &command_state.door_stop, player_has(MonsterFlags::BLIND));
-                        command = if command_state.count.load(Ordering::Relaxed) != 0 && !command_state.new_count.get() {
-                            command_state.run_command.get()
-                        } else {
-                            let run = Command::Run(direction);
-                            command_state.run_command.set(run);
-                            run
-                        };
-                        continue 'dispatch;
-                    }
-                    Command::Fire | Command::FireKamikaze => {
-                        if command == Command::FireKamikaze {
-                            kamikaze = true as u8;
-                        }
-                        if let Some(choice) = get_dir(command_state) {
-                            let hero = hero_pos();
-                            let delta = hero + choice.delta;
-                            let mp = crate::game::monster_id_at(delta.y, delta.x);
-                            let no_monster = match mp {
-                                None => true,
-                                Some(id) => {
-                                    see_monst(id, &DUNGEON) == 0 && !player_has(MonsterFlags::SEEMONST)
-                                }
-                            };
-                            if no_monster {
-                                if terse == 0 {
-                                    addmsg_str("I see ");
-                                }
-                                msg_str("no monster there");
-                                after = false as u8;
-                            } else if diag_ok(hero_pos(), delta, &DUNGEON) != 0 {
-                                to_death = true as u8;
-                                max_hit = 0;
-                                if let Some(id) = mp {
-                                    crate::game::DUNGEON.monster_list.with_mut(id, |t| {
-                                        if let Thing::Monster { data } = t {
-                                            data.t_flags.insert(MonsterFlags::TARGET);
-                                        }
-                                    });
-                                }
-                                command_state.runch.set(choice.direction);
-                                command = Command::Move(choice.direction);
-                                continue 'dispatch;
-                            }
-                        } else {
-                            after = false as u8;
-                        }
-                    }
-                    Command::Throw => {
-                        if let Some(choice) = get_dir(command_state) {
-                            missile(
-                                choice.delta.y,
-                                choice.delta.x,
-                                &raw mut has_hit,
-                                &mut RNG.lock().unwrap(),
-                                &DUNGEON, terse, &weap_names, &raw mut after, command_state.again.load(Ordering::Relaxed),
-                                &DUNGEON.player.inpack, command_state.l_last_comm.get(), command_state.l_last_dir.get(), command_state.l_last_pick.get(),
-                                &command_state.last_comm, &command_state.last_dir, &command_state.last_pick,
-                                &crate::ui::terminal::UI.mpos, &crate::ui::terminal::UI.msg_esc,
-                                &DUNGEON.player.pack_used, true, &arm_names, &pot_names,
-                                &ring_names, &scr_names, &ws_names,
-                                &command_state.count, &DUNGEON.player.quiet, &raw mut to_death,
-                                &raw mut kamikaze, &raw mut vf_hit, DUNGEON.fight_flush_atomic(),
-                                &raw mut monsters, &e_levels, &DUNGEON.player.max_stats,
-                            );
-                        } else {
-                            after = false as u8;
-                        }
-                    }
-                    Command::Again => {
-                        if command_state.last_comm.get() == Command::UnknownKey {
-                            msg_str("you haven't typed a command yet");
-                            after = false as u8;
-                        } else {
-                            command = command_state.last_comm.get();
-                            command_state.again.store(1, Ordering::Relaxed);
-                            continue 'dispatch;
-                        }
-                    }
-                    Command::Quaff => {
-                        let levels = e_levels;
-                        let fruit = DUNGEON.fruit();
-                        quaff(&mut RNG.lock().unwrap(), &DUNGEON, &crate::ui::terminal::UI,
-                            &raw mut pot_info as *mut [_], &raw mut after, terse,
-                            DUNGEON.player.max_stats().strength, &levels, &fruit, command_state.again.load(Ordering::Relaxed), &DUNGEON.player.inpack,
-                            command_state.l_last_comm.get(), command_state.l_last_dir.get(), command_state.l_last_pick.get(), &command_state.last_comm,
-                            &command_state.last_dir, &command_state.last_pick, &crate::ui::terminal::UI.mpos,
-                            &crate::ui::terminal::UI.msg_esc, &DUNGEON.player.pack_used,
-                            true, &arm_names, &ring_names, &scr_names,
-                            &weap_names, &ws_names, &DUNGEON.player.max_stats,
-                            &command_state.door_stop, &command_state.runch, &command_state.no_command);
-                    }
-                    Command::Quit => {
-                        after = false as u8;
-                        quit(true);
-                    }
-                    Command::Inventory => {
-                        after = false as u8;
-                        inventory(&crate::item::pack::pack_ptrs(&DUNGEON), ItemFilter::Any,
-                            &DUNGEON, &crate::ui::terminal::UI.msg_esc, terse,
-                            true, &arm_names, &pot_names, &ring_names,
-                            &scr_names, &weap_names, &ws_names);
-                    }
-                    Command::InventorySelect => {
-                        after = false as u8;
-                        picky_inven(&DUNGEON, &crate::ui::terminal::UI.mpos, terse, true,
-                            &arm_names, &pot_names, &ring_names, &scr_names,
-                            &weap_names, &ws_names);
-                    }
-                    Command::Drop => drop(&mut RNG.lock().unwrap(), &DUNGEON,
-                        &raw mut after, command_state.again.load(Ordering::Relaxed), &DUNGEON.player.inpack, command_state.l_last_comm.get(), command_state.l_last_dir.get(),
-                        command_state.l_last_pick.get(), &command_state.last_comm, &command_state.last_dir,
-                        &command_state.last_pick, &crate::ui::terminal::UI.mpos, &crate::ui::terminal::UI.msg_esc,
-                        &DUNGEON.player.pack_used, terse, true,
-                        &arm_names, &pot_names, &ring_names, &scr_names, &weap_names, &ws_names,
-                        &DUNGEON.player.max_stats),
-                    Command::ReadScroll => read_scroll(&mut RNG.lock().unwrap(), &DUNGEON,
-                        &crate::ui::terminal::UI, &raw mut scr_info as *mut [_],
-                        &weap_names, &command_state.no_command, terse, &raw mut after,
-                        command_state.again.load(Ordering::Relaxed), &DUNGEON.player.inpack, command_state.l_last_comm.get(), command_state.l_last_dir.get(), command_state.l_last_pick.get(),
-                        &command_state.last_comm, &command_state.last_dir, &command_state.last_pick,
-                        &crate::ui::terminal::UI.mpos, &crate::ui::terminal::UI.msg_esc,
-                        &DUNGEON.player.pack_used, true, &arm_names, &pot_names,
-                        &ring_names, &ws_names, &raw const monsters,
-                        &command_state.door_stop, &command_state.runch, &command_state.no_move),
-                    Command::Eat => eat(),
-                    Command::Wield => wield(&mut RNG.lock().unwrap(), &DUNGEON, terse,
-                        &raw mut after, command_state.again.load(Ordering::Relaxed), command_state.l_last_comm.get(), command_state.l_last_dir.get(), command_state.l_last_pick.get(),
-                        &command_state.last_comm, &command_state.last_dir, &command_state.last_pick,
-                        &crate::ui::terminal::UI.mpos, &crate::ui::terminal::UI.msg_esc, true,
-                        &arm_names, &pot_names, &ring_names, &scr_names, &weap_names, &ws_names,
-                        &DUNGEON.player.max_stats),
-                    Command::Wear => wear(&mut RNG.lock().unwrap(), &DUNGEON, terse,
-                        &raw mut after, command_state.again.load(Ordering::Relaxed), command_state.l_last_comm.get(), command_state.l_last_dir.get(), command_state.l_last_pick.get(),
-                        &command_state.last_comm, &command_state.last_dir, &command_state.last_pick,
-                        &crate::ui::terminal::UI.mpos, &crate::ui::terminal::UI.msg_esc, true,
-                        &arm_names, &pot_names, &ring_names, &scr_names, &weap_names, &ws_names),
-                    Command::TakeOff => take_off(&mut RNG.lock().unwrap(), &DUNGEON,
-                        terse, &raw mut after, true, &arm_names, &pot_names,
-                        &ring_names, &scr_names, &weap_names, &ws_names, &DUNGEON.player.max_stats),
-                    Command::RingOn => ring_on(&mut RNG.lock().unwrap(), &DUNGEON,
-                        terse, &crate::ui::terminal::UI.mpos, &raw mut after, command_state.again.load(Ordering::Relaxed), command_state.l_last_comm.get(),
-                        command_state.l_last_dir.get(), command_state.l_last_pick.get(), &command_state.last_comm, &command_state.last_dir,
-                        &command_state.last_pick, &crate::ui::terminal::UI.msg_esc, true,
-                        &arm_names, &pot_names, &ring_names, &scr_names, &weap_names, &ws_names,
-                        &DUNGEON.player.max_stats),
-                    Command::RingOff => ring_off(&mut RNG.lock().unwrap(), &DUNGEON,
-                        terse, &crate::ui::terminal::UI.mpos, true, &arm_names, &pot_names,
-                        &ring_names, &scr_names, &weap_names, &ws_names, &DUNGEON.player.max_stats),
-                    Command::Options => {
-                        crate::options::option_with_run_control(&command_state.door_stop, &command_state.runch);
-                        after = false as u8;
-                    }
-                    Command::Call => {
-                        call();
-                        after = false as u8;
-                    }
-                    Command::Descend => {
-                        after = false as u8;
-                        d_level();
-                    }
-                    Command::Ascend => {
-                        after = false as u8;
-                        u_level();
-                    }
-                    Command::Help => {
-                        after = false as u8;
-                        help();
-                    }
-                    Command::Identify => {
-                        after = false as u8;
-                        identify();
-                    }
-                    Command::Search => search_with_run_control(&mut RNG.lock().unwrap(), &command_state.door_stop, &command_state.runch),
-                    Command::Zap => {
-                        if let Some(choice) = get_dir(command_state) {
-                            do_zap(&mut RNG.lock().unwrap(), &DUNGEON,
-                                &raw mut ws_info as *mut [_], &raw mut after, choice.delta, terse,
-                                command_state.again.load(Ordering::Relaxed), command_state.l_last_comm.get(), command_state.l_last_dir.get(), command_state.l_last_pick.get(),
-                                &command_state.last_comm, &command_state.last_dir, &command_state.last_pick,
-                                &crate::ui::terminal::UI.mpos, &crate::ui::terminal::UI.msg_esc,
-                                true, &arm_names, &pot_names, &ring_names,
-                                &scr_names, &weap_names, &command_state.count, &DUNGEON.player.quiet,
-                                &raw mut has_hit, &raw mut to_death, &raw mut kamikaze,
-                                &raw mut vf_hit, DUNGEON.fight_flush_atomic(), &raw mut monsters,
-                                &e_levels);
-                        } else {
-                            after = false as u8;
-                        }
-                    }
-                    Command::Discover => after = false as u8,
-                    Command::MessageHistory => {
-                        after = false as u8;
-                        msg_str(&crate::ui::terminal::UI.huh_string());
-                    }
-                    Command::Refresh => {
-                        after = false as u8;
-                        output::refresh();
-                    }
-                    Command::Version => {
-                        after = false as u8;
-                        msg_str(&format!(
-                            "version {}. (mctesq was here)",
-                            DUNGEON.release()
-                        ));
-                    }
-                    Command::Save => {
-                        after = false as u8;
-                        save_game();
-                    }
-                    Command::Rest => {
-                        // Rest command
-                    }
-                    Command::Space => {
-                        after = false as u8; // "Legal" illegal command
-                    }
-                    Command::FindTrap => {
-                        after = false as u8;
-                        if let Some(choice) = get_dir(command_state) {
-                            let hero = hero_pos();
-                            let delta = hero + choice.delta;
-                            if terse == 0 {
-                                addmsg_str("You have found ");
-                            }
-                            if !crate::draw::is_trap_cell(delta.y, delta.x) {
-                                msg_str("no trap there");
-                            } else if player_has(MonsterFlags::HALU) {
-                                let name = crate::game::globals::trap_name(
-                                    {
-                                        let mut random = RNG.lock().unwrap();
-                                        random.rnd(GameConfig::TRAP_KIND_COUNT)
-                                    } as usize,
-                                );
-                                msg_str(&name);
-                            } else {
-                                let name = crate::game::globals::trap_name(
-                                    crate::draw::trap_kind_at(delta.y, delta.x) as usize,
-                                );
-                                msg_str(&name);
-                                crate::draw::set_seen_at(delta.y, delta.x);
-                            }
-                        }
-                    }
-                    Command::WizardToggle => {
-                        // Wizard toggle (was the `when '+'` arm under `#ifdef MASTER`)
-                        after = false as u8;
-                        if MASTER {
-                            if crate::wizard::is_wizard() {
-                                crate::wizard::set_wizard_mode(0);
-                                turn_see(true as u8, &mut RNG.lock().unwrap(), &DUNGEON);
-                                msg_str("not wizard any more");
-                            } else {
-                                crate::wizard::set_wizard_mode(1);
-                                turn_see(false as u8, &mut RNG.lock().unwrap(), &DUNGEON);
-                                msg_str(&format!(
-                                    "you are suddenly as smart as Ken Arnold in dungeon #{}",
-                                    1234
-                                    // should show seed here
-                                    // get_dnum()
-                                ));
-                            }
-                        }
-                    }
-                    Command::Escape => {
-                        command_state.door_stop.store(0, Ordering::Relaxed);
-                        command_state.cancel_repetition();
-                        after = false as u8;
-                    }
-                    Command::MoveOn => {
-                        command_state.move_on.set(true);
-                        if let Some(choice) = get_dir(command_state) {
-                            command = Command::Move(choice.direction);
-                            command_state.repeat_command.set(Command::Move(choice.direction));
-                            continue 'dispatch;
-                        } else {
-                            after = false as u8;
-                        }
-                    }
-                    Command::CurrentWeapon => {
-                        current(DUNGEON.player.equipment().weapon_id(), "wielding", "");
-                    }
-                    Command::CurrentArmor => {
-                        current(DUNGEON.player.equipment().armor_id(), "wearing", "");
-                    }
-                    Command::CurrentRings => {
-                        let eq = DUNGEON.player.equipment();
-                        current(
-                            eq.left_ring_id(),
-                            "wearing",
-                            if terse != 0 { "(L)" } else { "on left hand" },
-                        );
-                        current(
-                            eq.right_ring_id(),
-                            "wearing",
-                            if terse != 0 { "(R)" } else { "on right hand" },
-                        );
-                    }
-                    Command::Status => {
-                        crate::ui::terminal::UI.stat_msg.store(1, std::sync::atomic::Ordering::Relaxed);
-                        status();
-                        crate::ui::terminal::UI.stat_msg.store(0, std::sync::atomic::Ordering::Relaxed);
-                        after = false as u8;
-                    }
-                    _ => {
-                        after = false as u8;
-                        if MASTER && crate::wizard::is_wizard() {
-                            match command {
-                                Command::WizardPosition => {
-                                    let hero = hero_pos();
-                                    msg_str(&format!("@ {},{}", hero.y, hero.x));
-                                }
-                                Command::WizardCreate => create_obj(),
-                                Command::WizardInpack => {
-                                    msg_str(&format!("inpack = {}", DUNGEON.player.inpack.load(Ordering::Relaxed)));
-                                }
-                                Command::WizardInventory => {
-                                    let _ = inventory(&DUNGEON.player.pack(), ItemFilter::Any,
-                                        &DUNGEON, &crate::ui::terminal::UI.msg_esc, terse,
-                                        true, &arm_names, &pot_names, &ring_names,
-                                        &scr_names, &weap_names, &ws_names);
-                                }
-                                Command::WizardIdentify => whatis(false as u8, ItemFilter::Any),
-                                Command::WizardDown => {
-                                    crate::game::set_current_depth(
-                                        crate::game::current_depth() + 1,
-                                    );
-                                    DUNGEON.new_level();
-                                }
-                                Command::WizardUp => {
-                                    crate::game::set_current_depth(
-                                        crate::game::current_depth() - 1,
-                                    );
-                                    DUNGEON.new_level();
-                                }
-                                Command::WizardMap => show_map(),
-                                Command::WizardTeleport => teleport(&mut RNG.lock().unwrap(), DUNGEON.see_floor_atomic(), DUNGEON.jump_atomic(), &command_state.firstmove, &command_state.door_stop, &command_state.runch, &DUNGEON.lamp_history, &command_state.no_move),
-                                Command::WizardFood => {
-                                    msg_str(&format!("food left: {}", DUNGEON.player.food_left.load(Ordering::Relaxed)));
-                                }
-                                Command::WizardAddPassage => add_pass(),
-                                Command::WizardToggleSee => {
-                                    turn_see(if player_has(MonsterFlags::SEEMONST) {
-                                        true as u8
-                                    } else {
-                                        false as u8
-                                    }, &mut RNG.lock().unwrap(), &DUNGEON);
-                                }
-                                Command::WizardCharge => {
-                                    let item = get_item_id(
-                                        "charge",
-                                        ItemFilter::Category(ItemType::STICK),
-                                        &DUNGEON, &raw mut after, command_state.again.load(Ordering::Relaxed), command_state.l_last_comm.get(),
-                                        command_state.l_last_dir.get(), command_state.l_last_pick.get(), &command_state.last_comm,
-                                        &command_state.last_dir, &command_state.last_pick, &crate::ui::terminal::UI.mpos,
-                                        &crate::ui::terminal::UI.msg_esc, terse, true,
-                                        &arm_names, &pot_names, &ring_names, &scr_names,
-                                        &weap_names, &ws_names,
-                                    ).selected();
-                                    if let Some(id) = item {
-                                        DUNGEON.objects.with_object_mut(id, |o| o.o_arm = 10000);
-                                    }
-                                }
-                                Command::WizardGear => {
-                                    let levels = e_levels;
-                                    for _ in 0..9 {
-                                        raise_level(&mut RNG.lock().unwrap(), &DUNGEON, &levels);
-                                    }
-                                    /*
-                                     * Give him a sword (+1,+1)
-                                     */
-                                    let sword = new_item_id(&DUNGEON.objects);
-                                    init_weapon(sword, TWOSWORD, &mut RNG.lock().unwrap(),
-                                        &DUNGEON, &DUNGEON.group);
-                                    DUNGEON.objects.with_object_mut(sword, |o| {
-                                        o.o_hplus = 1;
-                                        o.o_dplus = 1;
-                                    });
-                                    add_pack_id(Some(sword), true, &DUNGEON, &DUNGEON.player.inpack,
-                                        &DUNGEON.player.pack_used, terse, true, &arm_names,
-                                        &pot_names, &ring_names, &scr_names, &weap_names, &ws_names);
-                                    DUNGEON.player.set_weapon_id(Some(sword));
-                                    /*
-                                     * And his suit of armor
-                                     */
-                                    let armor = new_item_id(&DUNGEON.objects);
-                                    DUNGEON.objects.with_object_mut(armor, |o| {
-                                        o.o_type = ItemType::Armor(PLATE_MAIL);
-                                        o.o_which = PLATE_MAIL;
-                                        o.o_arm = -5;
-                                        o.o_flags.insert(ObjectFlags::KNOW);
-                                        o.o_count = 1;
-                                        o.o_group = 0;
-                                    });
-                                    DUNGEON.player.set_armor_id(Some(armor));
-                                    add_pack_id(Some(armor), true, &DUNGEON, &DUNGEON.player.inpack,
-                                        &DUNGEON.player.pack_used, terse, true, &arm_names,
-                                        &pot_names, &ring_names, &scr_names, &weap_names, &ws_names);
-                                }
-                                Command::WizardList => pr_list(),
-                                _ => illcom(command),
-                            }
-                        } else {
-                            illcom(command);
-                        }
-                    }
-                }
-                break; // Fall out of the dispatch loop; C's `break` out of switch.
-            }
-        }
+        let pickup = match action {
+            TurnAction::Execute(command) => execute_command(command_state, command),
+            TurnAction::Cooldown => None,
+        };
 
         if crate::startup::exit_requested() {
             return;
@@ -777,23 +283,531 @@ pub(crate) unsafe fn do_command(command_state: &CommandState) {
     do_fuses(AFTER, &mut RNG.lock().unwrap());
 }
 
-/// Read the next command, consume any repeat-count prefix, and report whether
-/// the command should be dispatched this turn (cooldown turns dispatch nothing).
-unsafe fn read_command(command_state: &CommandState) -> (Command, bool) {
-    dispatch_after_cooldown(&command_state.no_command,
+/// Execute a selected command and return the tile code for any pending pickup.
+unsafe fn execute_command(command_state: &CommandState, mut command: Command) -> Option<u8> {
+    let mut pickup = None;
+    if command_state.count.load(Ordering::Relaxed) != 0 && running == 0 {
+        command_state.count.fetch_sub(1, Ordering::Relaxed);
+    }
+    if !matches!(command, Command::Again | Command::Escape)
+        && running == 0
+        && command_state.count.load(Ordering::Relaxed) == 0
+        && to_death == 0
+    {
+        command_state.remember_command(command);
+    }
+
+    // The C code uses `goto over` from a few arms; we emulate it with
+    // a labelled loop: arms that re-dispatch replace `command` and continue.
+    'dispatch: loop {
+        // Item/UI callbacks may mutate the live metadata. Never lend
+        // those tables across a reentrant command.
+        let arm_names = (&*(&raw const arm_info)).clone();
+        let pot_names = (&*(&raw const pot_info)).clone();
+        let ring_names = (&*(&raw const ring_info)).clone();
+        let scr_names = (&*(&raw const scr_info)).clone();
+        let weap_names = (&*(&raw const weap_info)).clone();
+        let ws_names = (&*(&raw const ws_info)).clone();
+        match command {
+            Command::Pickup => {
+                let hero = hero_pos();
+                let mut found_obj: Option<ThingId> = None;
+                for obj in crate::game::item_ids() {
+                    if crate::item::arena::with_object(&DUNGEON.objects, obj, |o| {
+                        o.o_pos.y == hero.y && o.o_pos.x == hero.x
+                    })
+                    .unwrap_or(false)
+                    {
+                        found_obj = Some(obj);
+                        break;
+                    }
+                }
+
+                if let Some(obj) = found_obj {
+                    if levit_check() == 0 {
+                        let code =
+                            crate::item::arena::with_object(&DUNGEON.objects, obj, |o| o.o_type.code())
+                                .unwrap_or(0);
+                        pick_up(code as u8, &DUNGEON, &DUNGEON.player.inpack, command_state.move_on.get(),
+                            &DUNGEON.player.pack_used, &DUNGEON.player.purse, terse, true,
+                            &arm_names, &pot_names, &ring_names, &scr_names,
+                            &weap_names, &ws_names);
+                    }
+                } else {
+                    if terse == 0 {
+                        addmsg_str("there is ");
+                    }
+                    addmsg_str("nothing here");
+                    if terse == 0 {
+                        addmsg_str(" to pick up");
+                    }
+                    endmsg();
+                }
+            }
+            Command::Shell => shell(),
+            Command::Move(direction) => {
+                let movement_delta = direction.delta();
+                pickup = do_move(
+                    movement_delta.y, movement_delta.x, &DUNGEON,
+                    &mut RNG.lock().unwrap(), &command_state.firstmove, &command_state.no_move,
+                    &raw mut after, &raw mut running, &raw mut to_death,
+                    DUNGEON.passgo_atomic(), &command_state.runch, &DUNGEON.lamp_history,
+                    &command_state.count, &command_state.no_command,
+                    &DUNGEON.group, &raw mut has_hit, &raw const weap_info,
+                    &terse, &DUNGEON.player.max_stats, &DUNGEON.player.quiet,
+                    &raw mut kamikaze, &raw mut vf_hit, DUNGEON.fight_flush_atomic(),
+                    &raw mut monsters, &e_levels,
+                    DUNGEON.jump_atomic(),
+                    DUNGEON.see_floor_atomic(),
+                    &command_state.door_stop,
+                );
+            }
+            Command::Run(direction) => do_run(
+                direction, &raw mut running, &raw mut after, &command_state.runch,
+            ),
+            Command::RunPrefix(direction) => {
+                begin_run_prefix(&command_state.firstmove, &command_state.door_stop, player_has(MonsterFlags::BLIND));
+                command = if command_state.count.load(Ordering::Relaxed) != 0 && !command_state.new_count.get() {
+                    command_state.run_command.get()
+                } else {
+                    let run = Command::Run(direction);
+                    command_state.run_command.set(run);
+                    run
+                };
+                continue 'dispatch;
+            }
+            Command::Fire | Command::FireKamikaze => {
+                if command == Command::FireKamikaze {
+                    kamikaze = true as u8;
+                }
+                if let Some(choice) = get_dir(command_state) {
+                    let hero = hero_pos();
+                    let delta = hero + choice.delta;
+                    let mp = crate::game::monster_id_at(delta.y, delta.x);
+                    let no_monster = match mp {
+                        None => true,
+                        Some(id) => {
+                            see_monst(id, &DUNGEON) == 0 && !player_has(MonsterFlags::SEEMONST)
+                        }
+                    };
+                    if no_monster {
+                        if terse == 0 {
+                            addmsg_str("I see ");
+                        }
+                        msg_str("no monster there");
+                        after = false as u8;
+                    } else if diag_ok(hero_pos(), delta, &DUNGEON) != 0 {
+                        to_death = true as u8;
+                        max_hit = 0;
+                        if let Some(id) = mp {
+                            crate::game::DUNGEON.monster_list.with_mut(id, |t| {
+                                if let Thing::Monster { data } = t {
+                                    data.t_flags.insert(MonsterFlags::TARGET);
+                                }
+                            });
+                        }
+                        command_state.runch.set(choice.direction);
+                        command = Command::Move(choice.direction);
+                        continue 'dispatch;
+                    }
+                } else {
+                    after = false as u8;
+                }
+            }
+            Command::Throw => {
+                if let Some(choice) = get_dir(command_state) {
+                    missile(
+                        choice.delta.y,
+                        choice.delta.x,
+                        &raw mut has_hit,
+                        &mut RNG.lock().unwrap(),
+                        &DUNGEON, terse, &weap_names, &raw mut after, command_state.again.load(Ordering::Relaxed),
+                        &DUNGEON.player.inpack, command_state.l_last_comm.get(), command_state.l_last_dir.get(), command_state.l_last_pick.get(),
+                        &command_state.last_comm, &command_state.last_dir, &command_state.last_pick,
+                        &crate::ui::terminal::UI.mpos, &crate::ui::terminal::UI.msg_esc,
+                        &DUNGEON.player.pack_used, true, &arm_names, &pot_names,
+                        &ring_names, &scr_names, &ws_names,
+                        &command_state.count, &DUNGEON.player.quiet, &raw mut to_death,
+                        &raw mut kamikaze, &raw mut vf_hit, DUNGEON.fight_flush_atomic(),
+                        &raw mut monsters, &e_levels, &DUNGEON.player.max_stats,
+                    );
+                } else {
+                    after = false as u8;
+                }
+            }
+            Command::Again => {
+                if command_state.last_comm.get() == Command::UnknownKey {
+                    msg_str("you haven't typed a command yet");
+                    after = false as u8;
+                } else {
+                    command = command_state.last_comm.get();
+                    command_state.again.store(1, Ordering::Relaxed);
+                    continue 'dispatch;
+                }
+            }
+            Command::Quaff => {
+                let levels = e_levels;
+                let fruit = DUNGEON.fruit();
+                quaff(&mut RNG.lock().unwrap(), &DUNGEON, &crate::ui::terminal::UI,
+                    &raw mut pot_info as *mut [_], &raw mut after, terse,
+                    DUNGEON.player.max_stats().strength, &levels, &fruit, command_state.again.load(Ordering::Relaxed), &DUNGEON.player.inpack,
+                    command_state.l_last_comm.get(), command_state.l_last_dir.get(), command_state.l_last_pick.get(), &command_state.last_comm,
+                    &command_state.last_dir, &command_state.last_pick, &crate::ui::terminal::UI.mpos,
+                    &crate::ui::terminal::UI.msg_esc, &DUNGEON.player.pack_used,
+                    true, &arm_names, &ring_names, &scr_names,
+                    &weap_names, &ws_names, &DUNGEON.player.max_stats,
+                    &command_state.door_stop, &command_state.runch, &command_state.no_command);
+            }
+            Command::Quit => {
+                after = false as u8;
+                quit(true);
+            }
+            Command::Inventory => {
+                after = false as u8;
+                inventory(&crate::item::pack::pack_ptrs(&DUNGEON), ItemFilter::Any,
+                    &DUNGEON, &crate::ui::terminal::UI.msg_esc, terse,
+                    true, &arm_names, &pot_names, &ring_names,
+                    &scr_names, &weap_names, &ws_names);
+            }
+            Command::InventorySelect => {
+                after = false as u8;
+                picky_inven(&DUNGEON, &crate::ui::terminal::UI.mpos, terse, true,
+                    &arm_names, &pot_names, &ring_names, &scr_names,
+                    &weap_names, &ws_names);
+            }
+            Command::Drop => drop(&mut RNG.lock().unwrap(), &DUNGEON,
+                &raw mut after, command_state.again.load(Ordering::Relaxed), &DUNGEON.player.inpack, command_state.l_last_comm.get(), command_state.l_last_dir.get(),
+                command_state.l_last_pick.get(), &command_state.last_comm, &command_state.last_dir,
+                &command_state.last_pick, &crate::ui::terminal::UI.mpos, &crate::ui::terminal::UI.msg_esc,
+                &DUNGEON.player.pack_used, terse, true,
+                &arm_names, &pot_names, &ring_names, &scr_names, &weap_names, &ws_names,
+                &DUNGEON.player.max_stats),
+            Command::ReadScroll => read_scroll(&mut RNG.lock().unwrap(), &DUNGEON,
+                &crate::ui::terminal::UI, &raw mut scr_info as *mut [_],
+                &weap_names, &command_state.no_command, terse, &raw mut after,
+                command_state.again.load(Ordering::Relaxed), &DUNGEON.player.inpack, command_state.l_last_comm.get(), command_state.l_last_dir.get(), command_state.l_last_pick.get(),
+                &command_state.last_comm, &command_state.last_dir, &command_state.last_pick,
+                &crate::ui::terminal::UI.mpos, &crate::ui::terminal::UI.msg_esc,
+                &DUNGEON.player.pack_used, true, &arm_names, &pot_names,
+                &ring_names, &ws_names, &raw const monsters,
+                &command_state.door_stop, &command_state.runch, &command_state.no_move),
+            Command::Eat => eat(),
+            Command::Wield => wield(&mut RNG.lock().unwrap(), &DUNGEON, terse,
+                &raw mut after, command_state.again.load(Ordering::Relaxed), command_state.l_last_comm.get(), command_state.l_last_dir.get(), command_state.l_last_pick.get(),
+                &command_state.last_comm, &command_state.last_dir, &command_state.last_pick,
+                &crate::ui::terminal::UI.mpos, &crate::ui::terminal::UI.msg_esc, true,
+                &arm_names, &pot_names, &ring_names, &scr_names, &weap_names, &ws_names,
+                &DUNGEON.player.max_stats),
+            Command::Wear => wear(&mut RNG.lock().unwrap(), &DUNGEON, terse,
+                &raw mut after, command_state.again.load(Ordering::Relaxed), command_state.l_last_comm.get(), command_state.l_last_dir.get(), command_state.l_last_pick.get(),
+                &command_state.last_comm, &command_state.last_dir, &command_state.last_pick,
+                &crate::ui::terminal::UI.mpos, &crate::ui::terminal::UI.msg_esc, true,
+                &arm_names, &pot_names, &ring_names, &scr_names, &weap_names, &ws_names),
+            Command::TakeOff => take_off(&mut RNG.lock().unwrap(), &DUNGEON,
+                terse, &raw mut after, true, &arm_names, &pot_names,
+                &ring_names, &scr_names, &weap_names, &ws_names, &DUNGEON.player.max_stats),
+            Command::RingOn => ring_on(&mut RNG.lock().unwrap(), &DUNGEON,
+                terse, &crate::ui::terminal::UI.mpos, &raw mut after, command_state.again.load(Ordering::Relaxed), command_state.l_last_comm.get(),
+                command_state.l_last_dir.get(), command_state.l_last_pick.get(), &command_state.last_comm, &command_state.last_dir,
+                &command_state.last_pick, &crate::ui::terminal::UI.msg_esc, true,
+                &arm_names, &pot_names, &ring_names, &scr_names, &weap_names, &ws_names,
+                &DUNGEON.player.max_stats),
+            Command::RingOff => ring_off(&mut RNG.lock().unwrap(), &DUNGEON,
+                terse, &crate::ui::terminal::UI.mpos, true, &arm_names, &pot_names,
+                &ring_names, &scr_names, &weap_names, &ws_names, &DUNGEON.player.max_stats),
+            Command::Options => {
+                crate::options::option_with_run_control(&command_state.door_stop, &command_state.runch);
+                after = false as u8;
+            }
+            Command::Call => {
+                call();
+                after = false as u8;
+            }
+            Command::Descend => {
+                after = false as u8;
+                d_level();
+            }
+            Command::Ascend => {
+                after = false as u8;
+                u_level();
+            }
+            Command::Help => {
+                after = false as u8;
+                help();
+            }
+            Command::Identify => {
+                after = false as u8;
+                identify();
+            }
+            Command::Search => search_with_run_control(&mut RNG.lock().unwrap(), &command_state.door_stop, &command_state.runch),
+            Command::Zap => {
+                if let Some(choice) = get_dir(command_state) {
+                    do_zap(&mut RNG.lock().unwrap(), &DUNGEON,
+                        &raw mut ws_info as *mut [_], &raw mut after, choice.delta, terse,
+                        command_state.again.load(Ordering::Relaxed), command_state.l_last_comm.get(), command_state.l_last_dir.get(), command_state.l_last_pick.get(),
+                        &command_state.last_comm, &command_state.last_dir, &command_state.last_pick,
+                        &crate::ui::terminal::UI.mpos, &crate::ui::terminal::UI.msg_esc,
+                        true, &arm_names, &pot_names, &ring_names,
+                        &scr_names, &weap_names, &command_state.count, &DUNGEON.player.quiet,
+                        &raw mut has_hit, &raw mut to_death, &raw mut kamikaze,
+                        &raw mut vf_hit, DUNGEON.fight_flush_atomic(), &raw mut monsters,
+                        &e_levels);
+                } else {
+                    after = false as u8;
+                }
+            }
+            Command::Discover => after = false as u8,
+            Command::MessageHistory => {
+                after = false as u8;
+                msg_str(&crate::ui::terminal::UI.huh_string());
+            }
+            Command::Refresh => {
+                after = false as u8;
+                output::refresh();
+            }
+            Command::Version => {
+                after = false as u8;
+                msg_str(&format!(
+                    "version {}. (mctesq was here)",
+                    DUNGEON.release()
+                ));
+            }
+            Command::Save => {
+                after = false as u8;
+                save_game();
+            }
+            Command::Rest => {
+                // Rest command
+            }
+            Command::Space => {
+                after = false as u8; // "Legal" illegal command
+            }
+            Command::FindTrap => {
+                after = false as u8;
+                if let Some(choice) = get_dir(command_state) {
+                    let hero = hero_pos();
+                    let delta = hero + choice.delta;
+                    if terse == 0 {
+                        addmsg_str("You have found ");
+                    }
+                    if !crate::draw::is_trap_cell(delta.y, delta.x) {
+                        msg_str("no trap there");
+                    } else if player_has(MonsterFlags::HALU) {
+                        let name = crate::game::globals::trap_name(
+                            {
+                                let mut random = RNG.lock().unwrap();
+                                random.rnd(GameConfig::TRAP_KIND_COUNT)
+                            } as usize,
+                        );
+                        msg_str(&name);
+                    } else {
+                        let name = crate::game::globals::trap_name(
+                            crate::draw::trap_kind_at(delta.y, delta.x) as usize,
+                        );
+                        msg_str(&name);
+                        crate::draw::set_seen_at(delta.y, delta.x);
+                    }
+                }
+            }
+            Command::WizardToggle => {
+                // Wizard toggle (was the `when '+'` arm under `#ifdef MASTER`)
+                after = false as u8;
+                if MASTER {
+                    if crate::wizard::is_wizard() {
+                        crate::wizard::set_wizard_mode(0);
+                        turn_see(true as u8, &mut RNG.lock().unwrap(), &DUNGEON);
+                        msg_str("not wizard any more");
+                    } else {
+                        crate::wizard::set_wizard_mode(1);
+                        turn_see(false as u8, &mut RNG.lock().unwrap(), &DUNGEON);
+                        msg_str(&format!(
+                            "you are suddenly as smart as Ken Arnold in dungeon #{}",
+                            1234
+                            // should show seed here
+                            // get_dnum()
+                        ));
+                    }
+                }
+            }
+            Command::Escape => {
+                command_state.door_stop.store(0, Ordering::Relaxed);
+                command_state.cancel_repetition();
+                after = false as u8;
+            }
+            Command::MoveOn => {
+                command_state.move_on.set(true);
+                if let Some(choice) = get_dir(command_state) {
+                    command = Command::Move(choice.direction);
+                    command_state.repeat_command.set(Command::Move(choice.direction));
+                    continue 'dispatch;
+                } else {
+                    after = false as u8;
+                }
+            }
+            Command::CurrentWeapon => {
+                current(DUNGEON.player.equipment().weapon_id(), "wielding", "");
+            }
+            Command::CurrentArmor => {
+                current(DUNGEON.player.equipment().armor_id(), "wearing", "");
+            }
+            Command::CurrentRings => {
+                let eq = DUNGEON.player.equipment();
+                current(
+                    eq.left_ring_id(),
+                    "wearing",
+                    if terse != 0 { "(L)" } else { "on left hand" },
+                );
+                current(
+                    eq.right_ring_id(),
+                    "wearing",
+                    if terse != 0 { "(R)" } else { "on right hand" },
+                );
+            }
+            Command::Status => {
+                crate::ui::terminal::UI.stat_msg.store(1, std::sync::atomic::Ordering::Relaxed);
+                status();
+                crate::ui::terminal::UI.stat_msg.store(0, std::sync::atomic::Ordering::Relaxed);
+                after = false as u8;
+            }
+            _ => {
+                after = false as u8;
+                if MASTER && crate::wizard::is_wizard() {
+                    match command {
+                        Command::WizardPosition => {
+                            let hero = hero_pos();
+                            msg_str(&format!("@ {},{}", hero.y, hero.x));
+                        }
+                        Command::WizardCreate => create_obj(),
+                        Command::WizardInpack => {
+                            msg_str(&format!("inpack = {}", DUNGEON.player.inpack.load(Ordering::Relaxed)));
+                        }
+                        Command::WizardInventory => {
+                            let _ = inventory(&DUNGEON.player.pack(), ItemFilter::Any,
+                                &DUNGEON, &crate::ui::terminal::UI.msg_esc, terse,
+                                true, &arm_names, &pot_names, &ring_names,
+                                &scr_names, &weap_names, &ws_names);
+                        }
+                        Command::WizardIdentify => whatis(false as u8, ItemFilter::Any),
+                        Command::WizardDown => {
+                            crate::game::set_current_depth(
+                                crate::game::current_depth() + 1,
+                            );
+                            DUNGEON.new_level();
+                        }
+                        Command::WizardUp => {
+                            crate::game::set_current_depth(
+                                crate::game::current_depth() - 1,
+                            );
+                            DUNGEON.new_level();
+                        }
+                        Command::WizardMap => show_map(),
+                        Command::WizardTeleport => teleport(&mut RNG.lock().unwrap(), DUNGEON.see_floor_atomic(), DUNGEON.jump_atomic(), &command_state.firstmove, &command_state.door_stop, &command_state.runch, &DUNGEON.lamp_history, &command_state.no_move),
+                        Command::WizardFood => {
+                            msg_str(&format!("food left: {}", DUNGEON.player.food_left.load(Ordering::Relaxed)));
+                        }
+                        Command::WizardAddPassage => add_pass(),
+                        Command::WizardToggleSee => {
+                            turn_see(if player_has(MonsterFlags::SEEMONST) {
+                                true as u8
+                            } else {
+                                false as u8
+                            }, &mut RNG.lock().unwrap(), &DUNGEON);
+                        }
+                        Command::WizardCharge => {
+                            let item = get_item_id(
+                                "charge",
+                                ItemFilter::Category(ItemType::STICK),
+                                &DUNGEON, &raw mut after, command_state.again.load(Ordering::Relaxed), command_state.l_last_comm.get(),
+                                command_state.l_last_dir.get(), command_state.l_last_pick.get(), &command_state.last_comm,
+                                &command_state.last_dir, &command_state.last_pick, &crate::ui::terminal::UI.mpos,
+                                &crate::ui::terminal::UI.msg_esc, terse, true,
+                                &arm_names, &pot_names, &ring_names, &scr_names,
+                                &weap_names, &ws_names,
+                            ).selected();
+                            if let Some(id) = item {
+                                DUNGEON.objects.with_object_mut(id, |o| o.o_arm = 10000);
+                            }
+                        }
+                        Command::WizardGear => {
+                            let levels = e_levels;
+                            for _ in 0..9 {
+                                raise_level(&mut RNG.lock().unwrap(), &DUNGEON, &levels);
+                            }
+                            /*
+                             * Give him a sword (+1,+1)
+                             */
+                            let sword = new_item_id(&DUNGEON.objects);
+                            init_weapon(sword, TWOSWORD, &mut RNG.lock().unwrap(),
+                                &DUNGEON, &DUNGEON.group);
+                            DUNGEON.objects.with_object_mut(sword, |o| {
+                                o.o_hplus = 1;
+                                o.o_dplus = 1;
+                            });
+                            add_pack_id(Some(sword), true, &DUNGEON, &DUNGEON.player.inpack,
+                                &DUNGEON.player.pack_used, terse, true, &arm_names,
+                                &pot_names, &ring_names, &scr_names, &weap_names, &ws_names);
+                            DUNGEON.player.set_weapon_id(Some(sword));
+                            /*
+                             * And his suit of armor
+                             */
+                            let armor = new_item_id(&DUNGEON.objects);
+                            DUNGEON.objects.with_object_mut(armor, |o| {
+                                o.o_type = ItemType::Armor(PLATE_MAIL);
+                                o.o_which = PLATE_MAIL;
+                                o.o_arm = -5;
+                                o.o_flags.insert(ObjectFlags::KNOW);
+                                o.o_count = 1;
+                                o.o_group = 0;
+                            });
+                            DUNGEON.player.set_armor_id(Some(armor));
+                            add_pack_id(Some(armor), true, &DUNGEON, &DUNGEON.player.inpack,
+                                &DUNGEON.player.pack_used, terse, true, &arm_names,
+                                &pot_names, &ring_names, &scr_names, &weap_names, &ws_names);
+                        }
+                        Command::WizardList => pr_list(),
+                        _ => illcom(command),
+                    }
+                } else {
+                    illcom(command);
+                }
+            }
+        }
+        break; // Fall out of the dispatch loop; C's `break` out of switch.
+    }
+    pickup
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum TurnAction {
+    Execute(Command),
+    Cooldown,
+}
+
+unsafe fn select_turn_action(
+    command_state: &CommandState,
+    read_input: &mut impl FnMut() -> Command,
+) -> TurnAction {
+    dispatch_after_cooldown(
+        &command_state.no_command,
         || {
             DUNGEON.player.add_flag(MonsterFlags::RUN);
             msg_str("you can move again");
         },
-        || read_ready_command(command_state))
+        || read_ready_command(command_state, read_input),
+    )
 }
 
-unsafe fn read_ready_command(command_state: &CommandState) -> (Command, bool) {
+unsafe fn read_ready_command(
+    command_state: &CommandState,
+    read_input: &mut impl FnMut() -> Command,
+) -> Command {
     let fresh_input = running == 0 && to_death == 0
         && command_state.count.load(Ordering::Relaxed) == 0;
-    let mut command = command_state.next_command(running != 0 || to_death != 0, command_state.runch.get(), || {
-        Command::from_key_event(crate::ui::input::read_key_event())
-    });
+    let mut command = command_state.next_command(
+        running != 0 || to_death != 0,
+        command_state.runch.get(),
+        &mut *read_input,
+    );
     if fresh_input && crate::ui::terminal::UI.get_mpos() != 0 {
         msg_str("");
     }
@@ -802,9 +816,7 @@ unsafe fn read_ready_command(command_state: &CommandState) -> (Command, bool) {
     if let Command::Digit(first_digit) = command {
         command_state.count.store(0, Ordering::Relaxed);
         command_state.new_count.set(true);
-        let (next_command, prefix_count) = Command::capture_count_prefix(first_digit, || {
-            Command::from_key_event(crate::ui::input::read_key_event())
-        });
+        let (next_command, prefix_count) = Command::capture_count_prefix(first_digit, read_input);
         command = next_command;
         command_state.count.store(prefix_count, Ordering::Relaxed);
         command_state.repeat_command.set(command);
@@ -813,7 +825,7 @@ unsafe fn read_ready_command(command_state: &CommandState) -> (Command, bool) {
         }
     }
 
-    (command, true)
+    command
 }
 
 /// Ordinary signed arithmetic retains checked-debug / wrapping-release behavior.
@@ -825,17 +837,17 @@ pub(crate) fn add_disabled_turns(counter: &AtomicI32, turns: i32) {
 fn dispatch_after_cooldown(
     counter: &AtomicI32,
     recover: impl FnOnce(),
-    ready: impl FnOnce() -> (Command, bool),
-) -> (Command, bool) {
+    ready: impl FnOnce() -> Command,
+) -> TurnAction {
     if counter.load(Ordering::Relaxed) != 0 {
         counter.store(counter.load(Ordering::Relaxed) - 1, Ordering::Relaxed);
         if counter.load(Ordering::Relaxed) == 0 {
             recover();
         }
         // Recovery still consumes this turn, even if its callback changes state.
-        (Command::Rest, false)
+        TurnAction::Cooldown
     } else {
-        ready()
+        TurnAction::Execute(ready())
     }
 }
 
@@ -871,7 +883,7 @@ mod command_loop_tests {
         assert_eq!(first.firstmove.load(Ordering::Relaxed), 1);
         assert_eq!(stop_at_door.load(Ordering::Relaxed), 1);
     }
-    use super::{initial_move_budget, CommandState, CommandValue};
+    use super::{initial_move_budget, CommandState, CommandValue, TurnAction};
     use crate::command::Command;
     use crate::direction::Direction;
     use crate::item::arena::ThingArena;
@@ -950,28 +962,28 @@ mod command_loop_tests {
         state.no_move.store(9, Ordering::Relaxed);
         assert_eq!(dispatch_after_cooldown(&state.no_command,
             || panic!("recovered too soon"), || panic!("cooldown read input")),
-            (Command::Rest, false));
+            TurnAction::Cooldown);
         assert_eq!(state.no_command.load(Ordering::Relaxed), 1);
         assert_eq!(dispatch_after_cooldown(&state.no_command, || {
             assert_eq!(state.no_command.load(Ordering::Relaxed), 0);
             state.no_command.store(4, Ordering::Relaxed);
-        }, || panic!("recovery turn read input")), (Command::Rest, false));
+        }, || panic!("recovery turn read input")), TurnAction::Cooldown);
         assert_eq!(state.no_command.load(Ordering::Relaxed), 4);
         assert_eq!(state.no_move.load(Ordering::Relaxed), 9);
         state.no_command.store(0, Ordering::Relaxed);
         assert_eq!(dispatch_after_cooldown(&state.no_command,
-            || panic!("zero must not recover"), || (Command::Inventory, true)),
-            (Command::Inventory, true));
+            || panic!("zero must not recover"), || Command::Inventory),
+            TurnAction::Execute(Command::Inventory));
         state.no_command.store(-1, Ordering::Relaxed);
         assert_eq!(dispatch_after_cooldown(&state.no_command,
             || panic!("negative must not recover"), || panic!("negative cooldown read input")),
-            (Command::Rest, false));
+            TurnAction::Cooldown);
         assert_eq!(state.no_command.load(Ordering::Relaxed), -2);
     }
 
     #[test]
-    fn read_command_recovers_run_flag_but_never_dispatches_cooldown_turns() {
-        use super::{read_command, MonsterFlags, DUNGEON};
+    fn select_turn_action_recovers_run_flag_but_never_dispatches_cooldown_turns() {
+        use super::{select_turn_action, MonsterFlags, DUNGEON};
         let state = CommandState::new();
         let original_flags = DUNGEON.player.flags();
         let original_disabled = DUNGEON.command_state.no_command.load(Ordering::Relaxed);
@@ -979,10 +991,10 @@ mod command_loop_tests {
             DUNGEON.player.remove_flag(MonsterFlags::RUN);
             DUNGEON.command_state.no_command.store(27, Ordering::Relaxed);
             state.no_command.store(2, Ordering::Relaxed);
-            assert_eq!(read_command(&state), (Command::Rest, false));
+            assert_eq!(select_turn_action(&state, &mut || panic!("cooldown read input")), TurnAction::Cooldown);
             assert_eq!(state.no_command.load(Ordering::Relaxed), 1);
             assert!(!DUNGEON.player.has_flag(MonsterFlags::RUN));
-            assert_eq!(read_command(&state), (Command::Rest, false));
+            assert_eq!(select_turn_action(&state, &mut || panic!("cooldown read input")), TurnAction::Cooldown);
             assert_eq!(state.no_command.load(Ordering::Relaxed), 0);
             assert!(DUNGEON.player.has_flag(MonsterFlags::RUN));
             assert_eq!(DUNGEON.command_state.no_command.load(Ordering::Relaxed), 27);
