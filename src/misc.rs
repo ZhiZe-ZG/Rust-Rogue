@@ -9,7 +9,7 @@ use crate::game::globals::ObjInfo;
 use crate::game::globals;
 use crate::item::item_type::{ItemFilter, ItemType};
 use crate::item::pack::{get_item_id, leave_pack_id, reset_last};
-use crate::rnd::{Random, RNG};
+use crate::rnd::Random;
 use crate::ui::input::read_command;
 use crate::ui::output::{addmsg_str, msg_str};
 use glam::IVec2;
@@ -93,17 +93,17 @@ pub fn find_obj_id(y: i32, x: i32) -> Option<crate::item::arena::ThingId> {
 
 pub unsafe fn eat() {
     // Selection may reenter UI/daemons; borrow only local metadata snapshots.
-    let arm_info = (&*(&raw const globals::arm_info)).clone();
-    let pot_info = (&*(&raw const globals::pot_info)).clone();
-    let ring_info = (&*(&raw const globals::ring_info)).clone();
-    let scr_info = (&*(&raw const globals::scr_info)).clone();
-    let weap_info = (&*(&raw const globals::weap_info)).clone();
-    let ws_info = (&*(&raw const globals::ws_info)).clone();
+    let arm_info = DUNGEON.arm_info.read().unwrap().clone();
+    let pot_info = DUNGEON.pot_info.read().unwrap().clone();
+    let ring_info = DUNGEON.ring_info.read().unwrap().clone();
+    let scr_info = DUNGEON.scr_info.read().unwrap().clone();
+    let weap_info = DUNGEON.weap_info.read().unwrap().clone();
+    let ws_info = DUNGEON.ws_info.read().unwrap().clone();
     let Some(obj) = get_item_id(
         "eat",
         ItemFilter::Category(ItemType::Food),
         &DUNGEON,
-        &raw mut globals::after,
+        &DUNGEON.command_state.after,
         DUNGEON.command_state.again.load(Ordering::Relaxed),
         DUNGEON.command_state.l_last_comm.get(),
         DUNGEON.command_state.l_last_dir.get(),
@@ -137,7 +137,7 @@ pub unsafe fn eat() {
         DUNGEON.player.food_left.store(0, Ordering::Relaxed);
     }
     let nutrition = HUNGERTIME - 200 + {
-        let mut random = RNG.lock().unwrap();
+        let mut random = DUNGEON.random.lock().unwrap();
         random.rnd(400)
     };
     DUNGEON.player.food_left.fetch_add(nutrition, Ordering::Relaxed);
@@ -155,7 +155,7 @@ pub unsafe fn eat() {
             DUNGEON.fruit()
         ));
     } else if {
-        let mut random = RNG.lock().unwrap();
+        let mut random = DUNGEON.random.lock().unwrap();
         random.rnd(100)
     } > 70
     {
@@ -265,7 +265,7 @@ pub unsafe fn aggravate(random: &mut Random) {
             })
             .flatten()
         {
-            runto(pos, random, &DUNGEON, &raw const globals::monsters);
+            runto(pos, random, &DUNGEON, &DUNGEON.monster_info);
         }
     }
 }
@@ -329,7 +329,7 @@ pub unsafe fn get_dir(command_state: &crate::command_dispatch::CommandState) -> 
     // Acquire RNG only after all prompts have finished.
     let mut choice = crate::direction::DirectionChoice::new(direction);
     if player_has(MonsterFlags::HUH) {
-        let mut random = RNG.lock().unwrap();
+        let mut random = DUNGEON.random.lock().unwrap();
         confuse_direction(&mut choice, &mut random);
     }
     crate::ui::terminal::UI.set_mpos(0);
@@ -355,7 +355,7 @@ mod direction_choice_tests {
     #[test]
     fn haste_exhaustion_adds_to_supplied_counter_including_zero_draw() {
         use std::sync::atomic::{AtomicI32, Ordering};
-        let mut random = RNG.lock().unwrap();
+        let mut random = DUNGEON.random.lock().unwrap();
         let original_flags = DUNGEON.player.flags();
         let original_actions = DUNGEON.scheduler.snapshot();
         let original_between = DUNGEON.scheduler.between();
@@ -398,7 +398,7 @@ mod direction_choice_tests {
 
     #[test]
     fn confusion_changes_only_the_effective_vector() {
-        let mut random = RNG.lock().unwrap();
+        let mut random = DUNGEON.random.lock().unwrap();
         random.set_seed(42);
         let mut changed = false;
         for _ in 0..100 {

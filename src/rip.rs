@@ -8,7 +8,7 @@ use crate::game::globals::{monster_info, ALLSCORE, NUMSCORES, NUMNAME};
 use crate::item::arena::with_object;
 use crate::item::item_type::ItemType;
 use crate::item::things::inv_name_id;
-use crate::machdep::{lock_sc, unlock_sc};
+use crate::machdep::lock_sc;
 use crate::score::{rd_score, wr_score, Score};
 use crate::ui::input::wait_for;
 use crate::ui::output;
@@ -99,7 +99,7 @@ pub unsafe fn death_monst() -> u8 {
     ];
 
     let idx = ({
-        let mut random = crate::rnd::RNG.lock().unwrap();
+        let mut random = DUNGEON.random.lock().unwrap();
         random.rnd(33)
     } as usize) % POSS.len();
     POSS[idx]
@@ -227,9 +227,10 @@ pub unsafe fn score(amount: i32, flags: i32, monst: u8) {
         }
     }
 
-    if sc2.is_some() && lock_sc() != 0 {
-        DUNGEON.with_score_file(|file| wr_score(file, top_ten.as_slice()));
-        unlock_sc();
+    if sc2.is_some() {
+        if let Some(_lock) = lock_sc() {
+            DUNGEON.with_score_file(|file| wr_score(file, top_ten.as_slice()));
+        }
     }
 }
 
@@ -368,12 +369,12 @@ pub unsafe fn total_winner() {
         if worth < 0 {
             worth = 0;
         }
-        let arm_info = (&*(&raw const crate::game::globals::arm_info)).clone();
-        let pot_info = (&*(&raw const crate::game::globals::pot_info)).clone();
-        let ring_info = (&*(&raw const crate::game::globals::ring_info)).clone();
-        let scr_info = (&*(&raw const crate::game::globals::scr_info)).clone();
-        let weap_info = (&*(&raw const crate::game::globals::weap_info)).clone();
-        let ws_info = (&*(&raw const crate::game::globals::ws_info)).clone();
+        let arm_info = DUNGEON.arm_info.read().unwrap().clone();
+        let pot_info = DUNGEON.pot_info.read().unwrap().clone();
+        let ring_info = DUNGEON.ring_info.read().unwrap().clone();
+        let scr_info = DUNGEON.scr_info.read().unwrap().clone();
+        let weap_info = DUNGEON.weap_info.read().unwrap().clone();
+        let ws_info = DUNGEON.ws_info.read().unwrap().clone();
         let item_name = inv_name_id(
             id,
             false,

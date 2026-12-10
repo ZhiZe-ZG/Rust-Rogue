@@ -142,7 +142,7 @@ unsafe fn do_pot_impl(
     knowit: bool,
     random: &mut Random,
     dungeon: &Dungeon,
-    pot_info: *mut [ObjInfo],
+    pot_info: &std::sync::RwLock<[ObjInfo; 14]>,
     fruit: &str,
     door_stop: &AtomicU8,
     runch: &CommandValue<Direction>,
@@ -195,7 +195,7 @@ unsafe fn do_pot_impl(
         }
     };
 
-    (&mut *pot_info)[potion.index()].oi_know = knowit;
+    pot_info.write().unwrap()[potion.index()].oi_know = knowit;
 
     let Some(daemon) = daemon else {
         return;
@@ -233,8 +233,8 @@ pub(crate) unsafe fn quaff(
     random: &mut Random,
     dungeon: &Dungeon,
     ui: &UiState,
-    pot_info: *mut [ObjInfo],
-    after: *mut u8,
+    pot_info: &std::sync::RwLock<[ObjInfo; 14]>,
+    after: &std::sync::atomic::AtomicU8,
     terse: u8,
     max_strength: u32,
     e_levels: &[i32],
@@ -263,7 +263,7 @@ pub(crate) unsafe fn quaff(
 ) {
     // Input/output can reenter metadata updates. Borrow an owned snapshot for
     // naming rather than the mutable potion table across those callbacks.
-    let pot_names = (&*pot_info).to_vec();
+    let pot_names = pot_info.read().unwrap().to_vec();
     let Some(obj) = get_item_id("quaff", ItemFilter::Category(ItemType::POTION), dungeon, after, again, l_last_comm, l_last_dir, l_last_pick, last_comm, last_dir, last_pick, mpos, msg_esc, terse, inv_describe, arm_info, &pot_names, ring_info, scr_info, weap_info, ws_info).selected() else {
         return;
     };
@@ -295,7 +295,7 @@ pub(crate) unsafe fn quaff(
     match potion {
         PotionType::Confuse => do_pot_impl(PotionType::Confuse, !trip, random, dungeon, pot_info, fruit, door_stop, runch),
         PotionType::Poison => {
-            (&mut *pot_info)[PotionType::Poison.index()].oi_know = true;
+            pot_info.write().unwrap()[PotionType::Poison.index()].oi_know = true;
             if dungeon.player.wearing_ring(RingType::SustainStrength) {
                 msg_str("you feel momentarily sick");
             } else {
@@ -305,7 +305,7 @@ pub(crate) unsafe fn quaff(
             }
         }
         PotionType::Healing => {
-            (&mut *pot_info)[PotionType::Healing.index()].oi_know = true;
+            pot_info.write().unwrap()[PotionType::Healing.index()].oi_know = true;
             dungeon.player.with_stats_mut(|stats| {
                 stats.hit_points += random.roll(stats.level, 4);
                 if stats.hit_points > stats.max_hit_points {
@@ -317,7 +317,7 @@ pub(crate) unsafe fn quaff(
             msg_str("you begin to feel better");
         }
         PotionType::Strength => {
-            (&mut *pot_info)[PotionType::Strength.index()].oi_know = true;
+            pot_info.write().unwrap()[PotionType::Strength.index()].oi_know = true;
             chg_str(1, dungeon, max_stats);
             msg_str("you feel stronger, now.  What bulging muscles!");
         }
@@ -346,7 +346,7 @@ pub(crate) unsafe fn quaff(
                             ui.move_cursor(IVec2::new(pos.x, pos.y));
                             crate::draw::write_cell_glyph(pos, MAGIC as u8 as char);
                         }
-                        (&mut *pot_info)[PotionType::TrapFind.index()].oi_know = true;
+                        pot_info.write().unwrap()[PotionType::TrapFind.index()].oi_know = true;
                     }
                 }
                 for id in dungeon.monster_list.ids() {
@@ -369,7 +369,7 @@ pub(crate) unsafe fn quaff(
                 }
             }
             if show {
-                (&mut *pot_info)[PotionType::TrapFind.index()].oi_know = true;
+                pot_info.write().unwrap()[PotionType::TrapFind.index()].oi_know = true;
                 show_win("You sense the presence of magic on this level.--More--");
             } else {
                 msg_str(&format!(
@@ -397,12 +397,12 @@ pub(crate) unsafe fn quaff(
             sight(random);
         }
         PotionType::Raise => {
-            (&mut *pot_info)[PotionType::Raise.index()].oi_know = true;
+            pot_info.write().unwrap()[PotionType::Raise.index()].oi_know = true;
             msg_str("you suddenly feel much more skillful");
             raise_level(random, dungeon, e_levels);
         }
         PotionType::ExtraHealing => {
-            (&mut *pot_info)[PotionType::ExtraHealing.index()].oi_know = true;
+            pot_info.write().unwrap()[PotionType::ExtraHealing.index()].oi_know = true;
             dungeon.player.with_stats_mut(|stats| {
                 stats.hit_points += random.roll(stats.level, 8);
                 if stats.hit_points > stats.max_hit_points {
@@ -418,8 +418,8 @@ pub(crate) unsafe fn quaff(
             msg_str("you begin to feel much better");
         }
         PotionType::Haste => {
-            (&mut *pot_info)[PotionType::Haste.index()].oi_know = true;
-            *after = false as u8;
+            pot_info.write().unwrap()[PotionType::Haste.index()].oi_know = true;
+            after.store(false as u8, std::sync::atomic::Ordering::Relaxed);
             if add_haste(true, random, no_command) {
                 msg_str("you feel yourself moving much faster");
             }
@@ -461,14 +461,16 @@ pub(crate) unsafe fn quaff(
 
     // `call_it` retains its argument across input. Never lend it an exclusive
     // reference into the shared table; commit only the resulting guess.
-    let mut info = (&*pot_info)[o_which as usize].clone();
+    let mut info = pot_info.read().unwrap()[o_which as usize].clone();
     call_it(&mut info);
-    let current = &mut (&mut *pot_info)[o_which as usize];
+    let mut table = pot_info.write().unwrap();
+    let current = &mut table[o_which as usize];
     if current.oi_know {
         current.oi_guess = None;
     } else if current.oi_guess.is_none() {
         current.oi_guess = info.oi_guess;
     }
+    drop(table);
     if discardit {
         let _ = dungeon.objects.remove(obj);
     }
@@ -619,7 +621,7 @@ unsafe fn do_pot(
     knowit: bool,
     random: &mut Random,
     dungeon: &Dungeon,
-    pot_info: *mut [ObjInfo],
+    pot_info: &std::sync::RwLock<[ObjInfo; 14]>,
     fruit: &str,
     door_stop: &AtomicU8,
     runch: &CommandValue<Direction>,

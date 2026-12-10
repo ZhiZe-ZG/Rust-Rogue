@@ -22,9 +22,6 @@ const LOCKFILE_ENABLED: bool = true; // config.h: #define LOCKFILE "rogue.lck"
 pub(crate) const SCOREFILE: &str = "rogue.scr";
 const LOCKFILE: &str = "rogue.lck";
 
-/// `FILE *lfd` from mach_dep.c -- handle of the scoreboard lock file.
-static mut LFD: Option<File> = None;
-
 /// Current time in seconds since the Unix epoch.
 fn now_secs() -> i64 {
     SystemTime::now()
@@ -35,7 +32,7 @@ fn now_secs() -> i64 {
 
 /// Returns the modification time (in seconds since the epoch) of the file at
 /// `path`, or `None` if the file does not exist / cannot be statted.
-unsafe fn lockfile_mtime(path: &str) -> Option<i64> {
+fn lockfile_mtime(path: &str) -> Option<i64> {
     let md = std::fs::metadata(path).ok()?;
     let modified = md.modified().ok()?;
     modified
@@ -150,42 +147,49 @@ unsafe fn is_symlink(path: &str) -> u8 {
     }
 }
 
-/// lock_sc:
-/// Lock the score file.  If it takes too long, ask the user if they
-/// care to wait.  Return true as u8 if the lock is successful.
-///
-/// Uses globals: lfd (static), prbuf.
-pub unsafe fn lock_sc() -> i32 {
+/// Keeps the scoreboard lock file open for one score update.
+pub(crate) struct ScoreLock {
+    file: Option<File>,
+}
+
+impl Drop for ScoreLock {
+    fn drop(&mut self) {
+        if SCOREFILE_ENABLED && LOCKFILE_ENABLED {
+            drop(self.file.take());
+            let _ = std::fs::remove_file(LOCKFILE);
+        }
+    }
+}
+
+/// Try to acquire the scoreboard lock, offering to wait if it is busy.
+pub(crate) fn lock_sc() -> Option<ScoreLock> {
     if !SCOREFILE_ENABLED || !LOCKFILE_ENABLED {
-        return true as u8 as i32;
+        return Some(ScoreLock { file: None });
     }
 
     let try_open = || File::create(LOCKFILE).ok();
 
     'over: loop {
-        LFD = try_open();
-        if LFD.is_some() {
-            return true as u8 as i32;
+        if let Some(file) = try_open() {
+            return Some(ScoreLock { file: Some(file) });
         }
 
         for _ in 0..5 {
             std::thread::sleep(std::time::Duration::from_secs(1));
-            LFD = try_open();
-            if LFD.is_some() {
-                return true as u8 as i32;
+            if let Some(file) = try_open() {
+                return Some(ScoreLock { file: Some(file) });
             }
         }
 
         match lockfile_mtime(LOCKFILE) {
             None => {
                 // stat() failed -- the lock file is gone; try again.
-                LFD = try_open();
-                return true as u8 as i32;
+                return Some(ScoreLock { file: try_open() });
             }
             Some(mtime) => {
                 if now_secs() - mtime > 10 {
                     if std::fs::remove_file(LOCKFILE).is_err() {
-                        return false as u8 as i32;
+                        return None;
                     }
                     continue 'over;
                 }
@@ -197,39 +201,25 @@ pub unsafe fn lock_sc() -> i32 {
                 let _ = std::io::stdin().read_line(&mut answer);
                 if answer.trim_start().starts_with('y') {
                     loop {
-                        LFD = try_open();
-                        if LFD.is_some() {
-                            return true as u8 as i32;
+                        if let Some(file) = try_open() {
+                            return Some(ScoreLock { file: Some(file) });
                         }
                         if let Some(mtime2) = lockfile_mtime(LOCKFILE) {
                             if now_secs() - mtime2 > 10 {
                                 if std::fs::remove_file(LOCKFILE).is_err() {
-                                    return false as u8 as i32;
+                                    return None;
                                 }
                             }
                         } else {
-                            LFD = try_open();
-                            return true as u8 as i32;
+                            return Some(ScoreLock { file: try_open() });
                         }
                         std::thread::sleep(std::time::Duration::from_secs(1));
                     }
                 }
-                return false as u8 as i32;
+                return None;
             }
         }
     }
-}
-
-/// unlock_sc:
-/// Unlock the score file.
-///
-/// Uses globals: lfd (static).
-pub unsafe fn unlock_sc() {
-    if !SCOREFILE_ENABLED || !LOCKFILE_ENABLED {
-        return;
-    }
-    LFD = None;
-    let _ = std::fs::remove_file(LOCKFILE);
 }
 
 /// flush_type:

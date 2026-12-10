@@ -112,7 +112,6 @@ pub struct OPTION {
     o_getfunc: unsafe fn(&OPTION, &AtomicI32, &AtomicU8, &AtomicU8, &AtomicU8, &AtomicU8, &CommandValue<Direction>, &LampHistory, Option<&RwLock<String>>) -> i32,
 }
 
-use crate::game::globals::after;
 
 unsafe fn hero_pos() -> IVec2 {
     crate::dungeon::DUNGEON.player.pos()
@@ -267,7 +266,7 @@ pub(crate) unsafe fn option_with_run_control(door_stop: &AtomicU8, runch: &Comma
     paint("--Press space to continue--");
     output::refresh();
     wait_for(' ');
-    after = false as u8;
+    dungeon.command_state.after.store(false as u8, Ordering::Relaxed);
 }
 
 unsafe fn put_bool(_op: &OPTION, _inventory_index: &AtomicI32, flag: &AtomicU8, _jump: &AtomicU8, _firstmove: &AtomicU8, _history: &LampHistory, _string: Option<&RwLock<String>>) {
@@ -320,7 +319,7 @@ unsafe fn get_sf(op: &OPTION, inventory_index: &AtomicI32, flag: &AtomicU8, jump
     edit_floor_visibility(flag,
         || get_bool(op, inventory_index, flag, jump, firstmove, door_stop, runch, history, string),
         |was_sf| erase_lamp(hero_pos(), proom_ptr(), was_sf),
-        || look(false as u8, &mut crate::rnd::RNG.lock().unwrap(), flag, jump, firstmove, door_stop, runch, history))
+        || look(false as u8, &mut crate::dungeon::DUNGEON.random.lock().unwrap(), flag, jump, firstmove, door_stop, runch, history))
 }
 
 /// Input callbacks run without any owner lock; visibility stays off while erasing.
@@ -395,7 +394,7 @@ pub unsafe fn read_line(initial: &str) -> Option<String> {
     crate::ui::terminal::UI.move_cursor(origin);
     paint(&out);
     output::refresh();
-    crate::ui::terminal::UI.mpos.fetch_add(buf.len() as i32, std::sync::atomic::Ordering::Relaxed);
+    crate::ui::terminal::UI.mpos.fetch_add(buf.len() as i32, Ordering::Relaxed);
 
     if c == ESCAPE {
         None

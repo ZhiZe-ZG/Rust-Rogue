@@ -807,7 +807,7 @@ pub unsafe fn get_item_id(
     purpose: &str,
     filter: ItemFilter,
     dungeon: &Dungeon,
-    after: *mut u8,
+    after: &std::sync::atomic::AtomicU8,
     again: u8,
     l_last_comm: Command,
     l_last_dir: Direction,
@@ -854,14 +854,14 @@ pub unsafe fn get_item_id(
         mpos.store(0, std::sync::atomic::Ordering::Relaxed);
         if ch == ESCAPE {
             reset_last(l_last_comm, l_last_dir, l_last_pick, last_comm, last_dir, last_pick);
-            *after = false as u8;
+            after.store(false as u8, std::sync::atomic::Ordering::Relaxed);
             msg_str("");
             return ItemSelection::Cancelled;
         }
         if ch == '*' as i32 {
             mpos.store(0, std::sync::atomic::Ordering::Relaxed);
             if inventory(&pack_ptrs(dungeon), filter, dungeon, msg_esc, terse, inv_describe, arm_info, pot_info, ring_info, scr_info, weap_info, ws_info) == 0 {
-                *after = false as u8;
+                after.store(false as u8, std::sync::atomic::Ordering::Relaxed);
                 return ItemSelection::Empty;
             }
             continue;

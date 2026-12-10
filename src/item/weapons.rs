@@ -132,12 +132,12 @@ fn set_damage(dst: &mut [u8; 8], src: &[u8]) {
 pub unsafe fn missile(
     ydelta: i32,
     xdelta: i32,
-    has_hit: *mut u8,
+    has_hit: &std::sync::atomic::AtomicU8,
     random: &mut Random,
     dungeon: &Dungeon,
     terse: u8,
     weap_info: &[ObjInfo],
-    after: *mut u8,
+    after: &std::sync::atomic::AtomicU8,
     again: u8,
     inpack: &std::sync::atomic::AtomicI32,
     l_last_comm: Command,
@@ -157,11 +157,11 @@ pub unsafe fn missile(
     ws_info: &[ObjInfo],
     count: &std::sync::atomic::AtomicI32,
     quiet: &std::sync::atomic::AtomicI32,
-    to_death: *mut u8,
-    kamikaze: *mut u8,
-    vf_hit: *mut i32,
+    to_death: &std::sync::atomic::AtomicU8,
+    kamikaze: &std::sync::atomic::AtomicU8,
+    vf_hit: &std::sync::atomic::AtomicI32,
     fight_flush: &std::sync::atomic::AtomicU8,
-    monsters: *mut [MonsterInfo; 26],
+    monsters: &std::sync::RwLock<[MonsterInfo; 26]>,
     e_levels: *const [i32; 21],
     max_stats: &std::sync::RwLock<Stats>,
 ) {
@@ -234,12 +234,11 @@ pub unsafe fn do_motion(id: ThingId, ydelta: i32, xdelta: i32, dungeon: &Dungeon
 /// Drops an item near its current position or discards it if no floor slot is available.
 ///
 /// # Safety
-/// `has_hit` must remain valid and writable throughout the call. Do not retain
-/// an exclusive reference to it across visibility or message callbacks.
+/// The weapon metadata pointer must remain valid throughout the call.
 pub unsafe fn fall(
     id: ThingId,
     pr: bool,
-    has_hit: *mut u8,
+    has_hit: &std::sync::atomic::AtomicU8,
     random: &mut Random,
     dungeon: &Dungeon,
     weap_info: &[ObjInfo],
@@ -272,9 +271,9 @@ pub unsafe fn fall(
     }
 
     if pr {
-        if *has_hit != 0 {
+        if has_hit.load(std::sync::atomic::Ordering::Relaxed) != 0 {
             endmsg();
-            *has_hit = 0;
+            has_hit.store(0, std::sync::atomic::Ordering::Relaxed);
         }
         let which = dungeon.objects.with_object(id, |o| o.o_which).unwrap_or(0);
         msg_str(&format!(
@@ -348,12 +347,12 @@ pub unsafe fn hit_monster(
     dungeon: &Dungeon,
     count: &std::sync::atomic::AtomicI32,
     quiet: &std::sync::atomic::AtomicI32,
-    has_hit: *mut u8,
-    to_death: *mut u8,
-    kamikaze: *mut u8,
-    vf_hit: *mut i32,
+    has_hit: &std::sync::atomic::AtomicU8,
+    to_death: &std::sync::atomic::AtomicU8,
+    kamikaze: &std::sync::atomic::AtomicU8,
+    vf_hit: &std::sync::atomic::AtomicI32,
     fight_flush: &std::sync::atomic::AtomicU8,
-    monsters: *mut [MonsterInfo; 26],
+    monsters: &std::sync::RwLock<[MonsterInfo; 26]>,
     weap_info: *const [ObjInfo; 10],
     e_levels: *const [i32; 21],
 ) -> i32 {
@@ -373,15 +372,12 @@ pub fn num(n1: i32, n2: i32, obj_type: u8) -> String {
 
 /// Equips a selected weapon after validating curses and item type constraints.
 ///
-/// # Safety
-/// `after` must remain writable, without an overlapping exclusive reference
-/// across reentrant item/UI calls.
-/// `max_stats` uses a shared lock, with no guard held across gameplay helpers.
+/// Updates the supplied turn flag if selection fails.
 pub unsafe fn wield(
     random: &mut Random,
     dungeon: &Dungeon,
     terse: u8,
-    after: *mut u8,
+    after: &std::sync::atomic::AtomicU8,
     again: u8,
     l_last_comm: Command,
     l_last_dir: Direction,
@@ -411,7 +407,7 @@ pub unsafe fn wield(
     dungeon.player.set_weapon_id(oweapon);
 
     let Some(obj) = get_item_id("wield", ItemFilter::Category(ItemType::WEAPON), dungeon, after, again, l_last_comm, l_last_dir, l_last_pick, last_comm, last_dir, last_pick, mpos, msg_esc, terse, inv_describe, arm_info, pot_info, ring_info, scr_info, weap_info, ws_info).selected() else {
-        *after = 0;
+        after.store(0, std::sync::atomic::Ordering::Relaxed);
         return;
     };
 
@@ -420,11 +416,11 @@ pub unsafe fn wield(
         .unwrap_or(false);
     if is_armor {
         msg_str("you can't wield armor");
-        *after = 0;
+        after.store(0, std::sync::atomic::Ordering::Relaxed);
         return;
     }
     if is_current_id(obj) {
-        *after = 0;
+        after.store(0, std::sync::atomic::Ordering::Relaxed);
         return;
     }
 
@@ -467,7 +463,7 @@ mod tests {
     use crate::entity::player::{Thing, ThingObject};
     use crate::item::arena::ThingArena;
     use crate::item::item_type::ItemType;
-    use crate::rnd::{Random, RNG};
+    use crate::rnd::Random;
     use glam::IVec2;
     use std::sync::atomic::{AtomicI32, Ordering};
 
@@ -476,7 +472,7 @@ mod tests {
         let objects = ThingArena::new();
         let group = AtomicI32::new(2);
         let other_group = AtomicI32::new(2);
-        let mut random = RNG.lock().unwrap();
+        let mut random = crate::dungeon::DUNGEON.random.lock().unwrap();
 
         for counter in [&group, &other_group] {
             assert_eq!(counter.load(Ordering::Relaxed), 2);
@@ -505,8 +501,9 @@ mod tests {
         let _: unsafe fn(
             i32, i32, ThingId, &mut Random, &Dungeon,
             &std::sync::atomic::AtomicI32, &std::sync::atomic::AtomicI32,
-            *mut u8, *mut u8, *mut u8, *mut i32, &std::sync::atomic::AtomicU8,
-            *mut [MonsterInfo; 26], *const [ObjInfo; 10], *const [i32; 21],
+            &std::sync::atomic::AtomicU8, &std::sync::atomic::AtomicU8,
+            &std::sync::atomic::AtomicU8, &std::sync::atomic::AtomicI32, &std::sync::atomic::AtomicU8,
+            &std::sync::RwLock<[MonsterInfo; 26]>, *const [ObjInfo; 10], *const [i32; 21],
         ) -> i32 = hit_monster;
     }
 

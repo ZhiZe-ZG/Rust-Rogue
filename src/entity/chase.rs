@@ -132,11 +132,7 @@ fn monster_type_glyph(id: MonsterId, dungeon: &Dungeon) -> char {
 /// Every handle is looked up in its owning container; an unresolvable handle
 /// (freed monster/item, out-of-range room) falls back to the hero's position.
 #[inline]
-unsafe fn resolve_dest(
-    dest: DestRef,
-    dungeon: &Dungeon,
-    room_gold: *const [IVec2; GameConfig::MAX_ROOMS],
-) -> IVec2 {
+fn resolve_dest(dest: DestRef, dungeon: &Dungeon) -> IVec2 {
     match dest {
         DestRef::None | DestRef::Hero => hero_pos(dungeon),
         DestRef::Monster(id) => dungeon.monster_list
@@ -151,13 +147,9 @@ unsafe fn resolve_dest(
                 Thing::Monster { .. } => hero_pos(dungeon),
             })
             .unwrap_or_else(|| hero_pos(dungeon)),
-        DestRef::RoomGold(r) => {
-            if r < GameConfig::MAX_ROOMS {
-                (*room_gold)[r]
-            } else {
-                hero_pos(dungeon)
-            }
-        }
+        DestRef::RoomGold(room) => dungeon
+            .with_level(|level| level.room_gold_pos(room))
+            .unwrap_or_else(|| hero_pos(dungeon)),
     }
 }
 
@@ -207,19 +199,19 @@ fn item_ids(dungeon: &Dungeon) -> Vec<ThingId> {
 pub unsafe fn runners(
     random: &mut Random,
     dungeon: &Dungeon,
-    running: *mut u8,
+    running: &std::sync::atomic::AtomicU8,
     count: &std::sync::atomic::AtomicI32,
     quiet: &std::sync::atomic::AtomicI32,
-    to_death: *mut u8,
-    kamikaze: *mut u8,
-    has_hit: *mut u8,
-    max_hit: *mut i32,
+    to_death: &std::sync::atomic::AtomicU8,
+    kamikaze: &std::sync::atomic::AtomicU8,
+    has_hit: &std::sync::atomic::AtomicU8,
+    max_hit: &std::sync::atomic::AtomicI32,
     no_command: &std::sync::atomic::AtomicI32,
-    vf_hit: *mut i32,
+    vf_hit: &std::sync::atomic::AtomicI32,
     purse: &std::sync::atomic::AtomicI32,
     fight_flush: &std::sync::atomic::AtomicU8,
     e_levels: *const [i32; 21],
-    monsters: *mut [MonsterInfo; 26],
+    monsters: &std::sync::RwLock<[MonsterInfo; 26]>,
     inpack: &std::sync::atomic::AtomicI32,
     last_pick: &crate::command_dispatch::CommandValue<Option<ThingId>>,
     pack_used: &std::sync::Mutex<[u8; 26]>,
@@ -231,7 +223,6 @@ pub unsafe fn runners(
     weap_info: *const [ObjInfo; 10],
     ws_info: *const [ObjInfo; 14],
     see_floor: &std::sync::atomic::AtomicU8,
-    room_gold: *const [IVec2; GameConfig::MAX_ROOMS],
     max_stats: &std::sync::RwLock<Stats>,
 ) {
     for id in dungeon.monster_list.ids() {
@@ -245,7 +236,7 @@ pub unsafe fn runners(
                 to_death, kamikaze, has_hit, max_hit, no_command, vf_hit, purse,
                 fight_flush, e_levels, monsters, inpack, last_pick, pack_used,
                 inv_describe, arm_info, pot_info, ring_info, scr_info, weap_info,
-                ws_info, see_floor, room_gold, max_stats) == -1 {
+                ws_info, see_floor, max_stats) == -1 {
                 continue;
             }
             let m = Mon::get(id, dungeon).unwrap_or(m);
@@ -255,7 +246,7 @@ pub unsafe fn runners(
                     to_death, kamikaze, has_hit, max_hit, no_command, vf_hit, purse,
                     fight_flush, e_levels, monsters, inpack, last_pick, pack_used,
                     inv_describe, arm_info, pot_info, ring_info, scr_info, weap_info,
-                    ws_info, see_floor, room_gold, max_stats);
+                    ws_info, see_floor, max_stats);
             }
             let m = Mon::get(id, dungeon).unwrap_or(m);
             if wastarget && !coord_eq(orig_pos, m.pos) {
@@ -264,13 +255,13 @@ pub unsafe fn runners(
                         data.t_flags.remove(MonsterFlags::TARGET);
                     }
                 });
-                *to_death = false as u8;
+                to_death.store(false as u8, Ordering::Relaxed);
             }
         }
     }
-    if *has_hit != 0 {
+    if has_hit.load(Ordering::Relaxed) != 0 {
         endmsg();
-        *has_hit = false as u8;
+        has_hit.store(false as u8, Ordering::Relaxed);
     }
 }
 
@@ -280,19 +271,19 @@ pub unsafe fn move_monst(
     id: MonsterId,
     random: &mut Random,
     dungeon: &Dungeon,
-    running: *mut u8,
+    running: &std::sync::atomic::AtomicU8,
     count: &std::sync::atomic::AtomicI32,
     quiet: &std::sync::atomic::AtomicI32,
-    to_death: *mut u8,
-    kamikaze: *mut u8,
-    has_hit: *mut u8,
-    max_hit: *mut i32,
+    to_death: &std::sync::atomic::AtomicU8,
+    kamikaze: &std::sync::atomic::AtomicU8,
+    has_hit: &std::sync::atomic::AtomicU8,
+    max_hit: &std::sync::atomic::AtomicI32,
     no_command: &std::sync::atomic::AtomicI32,
-    vf_hit: *mut i32,
+    vf_hit: &std::sync::atomic::AtomicI32,
     purse: &std::sync::atomic::AtomicI32,
     fight_flush: &std::sync::atomic::AtomicU8,
     e_levels: *const [i32; 21],
-    monsters: *mut [MonsterInfo; 26],
+    monsters: &std::sync::RwLock<[MonsterInfo; 26]>,
     inpack: &std::sync::atomic::AtomicI32,
     last_pick: &crate::command_dispatch::CommandValue<Option<ThingId>>,
     pack_used: &std::sync::Mutex<[u8; 26]>,
@@ -304,7 +295,6 @@ pub unsafe fn move_monst(
     weap_info: *const [ObjInfo; 10],
     ws_info: *const [ObjInfo; 14],
     see_floor: &std::sync::atomic::AtomicU8,
-    room_gold: *const [IVec2; GameConfig::MAX_ROOMS],
     max_stats: &std::sync::RwLock<Stats>,
 ) -> i32 {
     let Some(m) = Mon::get(id, dungeon) else {
@@ -315,7 +305,7 @@ pub unsafe fn move_monst(
             to_death, kamikaze, has_hit, max_hit, no_command, vf_hit, purse,
             fight_flush, e_levels, monsters, inpack, last_pick, pack_used,
             inv_describe, arm_info, pot_info, ring_info, scr_info, weap_info,
-            ws_info, see_floor, room_gold, max_stats) == -1 {
+            ws_info, see_floor, max_stats) == -1 {
             return -1;
         }
     }
@@ -327,7 +317,7 @@ pub unsafe fn move_monst(
             to_death, kamikaze, has_hit, max_hit, no_command, vf_hit, purse,
             fight_flush, e_levels, monsters, inpack, last_pick, pack_used,
             inv_describe, arm_info, pot_info, ring_info, scr_info, weap_info,
-            ws_info, see_floor, room_gold, max_stats) == -1 {
+            ws_info, see_floor, max_stats) == -1 {
             return -1;
         }
     }
@@ -350,7 +340,7 @@ pub unsafe fn relocate(
     random: &mut Random,
     dungeon: &Dungeon,
     see_floor: &std::sync::atomic::AtomicU8,
-    monsters: *const [MonsterInfo; 26],
+    monsters: &std::sync::RwLock<[MonsterInfo; 26]>,
 ) {
     let Some(mut m) = Mon::get(id, dungeon) else {
         return;
@@ -387,19 +377,19 @@ pub unsafe fn do_chase(
     id: MonsterId,
     random: &mut Random,
     dungeon: &Dungeon,
-    running: *mut u8,
+    running: &std::sync::atomic::AtomicU8,
     count: &std::sync::atomic::AtomicI32,
     quiet: &std::sync::atomic::AtomicI32,
-    to_death: *mut u8,
-    kamikaze: *mut u8,
-    has_hit: *mut u8,
-    max_hit: *mut i32,
+    to_death: &std::sync::atomic::AtomicU8,
+    kamikaze: &std::sync::atomic::AtomicU8,
+    has_hit: &std::sync::atomic::AtomicU8,
+    max_hit: &std::sync::atomic::AtomicI32,
     no_command: &std::sync::atomic::AtomicI32,
-    vf_hit: *mut i32,
+    vf_hit: &std::sync::atomic::AtomicI32,
     purse: &std::sync::atomic::AtomicI32,
     fight_flush: &std::sync::atomic::AtomicU8,
     e_levels: *const [i32; 21],
-    monsters: *mut [MonsterInfo; 26],
+    monsters: &std::sync::RwLock<[MonsterInfo; 26]>,
     inpack: &std::sync::atomic::AtomicI32,
     last_pick: &crate::command_dispatch::CommandValue<Option<ThingId>>,
     pack_used: &std::sync::Mutex<[u8; 26]>,
@@ -411,7 +401,6 @@ pub unsafe fn do_chase(
     weap_info: *const [ObjInfo; 10],
     ws_info: *const [ObjInfo; 14],
     see_floor: &std::sync::atomic::AtomicU8,
-    room_gold: *const [IVec2; GameConfig::MAX_ROOMS],
     max_stats: &std::sync::RwLock<Stats>,
 ) -> i32 {
     let Some(mut m) = Mon::get(id, dungeon) else {
@@ -431,7 +420,7 @@ pub unsafe fn do_chase(
         // Find room of chasee
         dungeon.player.room()
     } else {
-        roomin(resolve_dest(m.dest, dungeon, room_gold), dungeon)
+        roomin(resolve_dest(m.dest, dungeon), dungeon)
     };
     // We don't count doors as inside rooms for this routine
     door = dungeon.with_level(|level| level.is_door_at(m.pos.y as usize, m.pos.x as usize));
@@ -445,7 +434,7 @@ pub unsafe fn do_chase(
     let mut this = IVec2::ZERO;
     loop {
         if loop_rer != loop_ree {
-            let dest = resolve_dest(m.dest, dungeon, room_gold);
+            let dest = resolve_dest(m.dest, dungeon);
             let exits = dungeon.with_level(|level| level.room_exits(loop_rer));
             for cp in exits.iter() {
                 curdist = dist(dest.y, dest.x, cp.y, cp.x);
@@ -469,7 +458,7 @@ pub unsafe fn do_chase(
                 continue;
             }
         } else {
-            this = resolve_dest(m.dest, dungeon, room_gold);
+            this = resolve_dest(m.dest, dungeon);
             // For dragons check and see if (a) the hero is on a straight
             // line from it, and (b) that it is within shooting distance,
             // but outside of striking range.
@@ -485,18 +474,18 @@ pub unsafe fn do_chase(
                 let dy = hero.y - m.pos.y;
                 let dx = hero.x - m.pos.x;
                 let delta = IVec2::new(sign(dx), sign(dy));
-                if *has_hit != 0 {
+                if has_hit.load(Ordering::Relaxed) != 0 {
                     endmsg();
                 }
                 fire_bolt(m.pos, delta, "flame", random, dungeon, count, quiet,
                     has_hit, to_death, kamikaze, vf_hit, fight_flush, monsters,
                     weap_info, e_levels);
-                *running = false as u8;
-                count.store(0, std::sync::atomic::Ordering::Relaxed);
-                quiet.store(0, std::sync::atomic::Ordering::Relaxed);
-                if *to_death != 0 && !m.has(MonsterFlags::TARGET) {
-                    *to_death = false as u8;
-                    *kamikaze = false as u8;
+                running.store(false as u8, Ordering::Relaxed);
+                count.store(0, Ordering::Relaxed);
+                quiet.store(0, Ordering::Relaxed);
+                if to_death.load(Ordering::Relaxed) != 0 && !m.has(MonsterFlags::TARGET) {
+                    to_death.store(false as u8, Ordering::Relaxed);
+                    kamikaze.store(false as u8, Ordering::Relaxed);
                 }
                 return 0;
             }
@@ -514,7 +503,7 @@ pub unsafe fn do_chase(
                 kamikaze, has_hit, max_hit, no_command, vf_hit, purse, fight_flush,
                 e_levels, monsters, inpack, last_pick, pack_used, inv_describe,
                 arm_info, pot_info, ring_info, scr_info, weap_info, ws_info, max_stats);
-        } else if coord_eq(this, resolve_dest(m.dest, dungeon, room_gold)) {
+        } else if coord_eq(this, resolve_dest(m.dest, dungeon)) {
             for obj_id in item_ids(dungeon) {
                 if m.dest == DestRef::Object(obj_id) {
                     dungeon.with_level_mut(|level| level.remove_item(obj_id));
@@ -536,7 +525,7 @@ pub unsafe fn do_chase(
     relocate(id, ch_ret, random, dungeon, see_floor, monsters);
     // And stop running if need be
     let m = Mon::get(id, dungeon).unwrap_or(m);
-    if stoprun && coord_eq(m.pos, resolve_dest(m.dest, dungeon, room_gold)) {
+    if stoprun && coord_eq(m.pos, resolve_dest(m.dest, dungeon)) {
         dungeon.monster_list.with_mut(id, |t| {
             if let Thing::Monster { data } = t {
                 data.t_flags.remove(MonsterFlags::RUN);
@@ -618,7 +607,7 @@ pub unsafe fn runto(
     runner: IVec2,
     random: &mut Random,
     dungeon: &Dungeon,
-    monsters: *const [MonsterInfo; 26],
+    monsters: &std::sync::RwLock<[MonsterInfo; 26]>,
 ) {
     // If we couldn't find him, something is funny.
     // (C guarded this with `#ifdef MASTER`; always report in the Rust port.)
@@ -868,12 +857,12 @@ pub unsafe fn update_dest(
     id: MonsterId,
     random: &mut Random,
     dungeon: &Dungeon,
-    monsters: *const [MonsterInfo; 26],
+    monsters: &std::sync::RwLock<[MonsterInfo; 26]>,
 ) {
     let Some(m) = Mon::get(id, dungeon) else {
         return;
     };
-    let prob = (*monsters)[m.typ.map_or(0, |k| k.index())].m_carry;
+    let prob = monsters.read().unwrap()[m.typ.map_or(0, |k| k.index())].m_carry;
     if prob <= 0 || m.room == dungeon.player.room() || see_monst(id, dungeon) != false as u8 {
         crate::entity::player::set_monster_dest(id, DestRef::Hero, dungeon);
         return;
@@ -1006,7 +995,7 @@ mod tests {
     }
 
     #[test]
-    fn destinations_use_supplied_owners_and_live_gold_mirror() {
+    fn destinations_use_supplied_owners_and_live_room_gold() {
         let dungeon = Dungeon::empty();
         let other = Dungeon::empty();
         dungeon.player.set_pos(IVec2::new(3, 4));
@@ -1017,24 +1006,22 @@ mod tests {
         snapshot.set(id, &dungeon);
         let obj = dungeon.objects.new_item_id();
         dungeon.objects.with_object_mut(obj, |o| o.o_pos = IVec2::new(12, 8));
-        let mut gold = [IVec2::ZERO; GameConfig::MAX_ROOMS];
-        let gold_ptr = &raw const gold;
+        dungeon.with_level_mut(|level| level.rooms[1].gold = IVec2::new(15, 9));
+        other.with_level_mut(|level| level.rooms[1].gold = IVec2::new(21, 12));
 
-        unsafe {
-            assert_eq!(resolve_dest(DestRef::Hero, &dungeon, gold_ptr), dungeon.player.pos());
-            assert_eq!(resolve_dest(DestRef::Hero, &other, gold_ptr), other.player.pos());
-            assert_eq!(resolve_dest(DestRef::Monster(id), &dungeon, gold_ptr), snapshot.pos);
-            assert_eq!(resolve_dest(DestRef::Object(obj), &dungeon, gold_ptr), IVec2::new(12, 8));
-            gold[1] = IVec2::new(15, 9);
-            assert_eq!(resolve_dest(DestRef::RoomGold(1), &dungeon, gold_ptr), gold[1]);
-            gold[1] = IVec2::new(16, 10);
-            assert_eq!(resolve_dest(DestRef::RoomGold(1), &dungeon, gold_ptr), gold[1]);
-            assert_eq!(resolve_dest(DestRef::RoomGold(GameConfig::MAX_ROOMS), &dungeon, gold_ptr), dungeon.player.pos());
-            dungeon.monster_list.remove(id);
-            dungeon.objects.remove(obj);
-            assert_eq!(resolve_dest(DestRef::Monster(id), &dungeon, gold_ptr), dungeon.player.pos());
-            assert_eq!(resolve_dest(DestRef::Object(obj), &dungeon, gold_ptr), dungeon.player.pos());
-        }
+        assert_eq!(resolve_dest(DestRef::Hero, &dungeon), dungeon.player.pos());
+        assert_eq!(resolve_dest(DestRef::Hero, &other), other.player.pos());
+        assert_eq!(resolve_dest(DestRef::Monster(id), &dungeon), snapshot.pos);
+        assert_eq!(resolve_dest(DestRef::Object(obj), &dungeon), IVec2::new(12, 8));
+        assert_eq!(resolve_dest(DestRef::RoomGold(1), &dungeon), IVec2::new(15, 9));
+        assert_eq!(resolve_dest(DestRef::RoomGold(1), &other), IVec2::new(21, 12));
+        dungeon.with_level_mut(|level| level.rooms[1].gold = IVec2::new(16, 10));
+        assert_eq!(resolve_dest(DestRef::RoomGold(1), &dungeon), IVec2::new(16, 10));
+        assert_eq!(resolve_dest(DestRef::RoomGold(GameConfig::MAX_ROOMS), &dungeon), dungeon.player.pos());
+        dungeon.monster_list.remove(id);
+        dungeon.objects.remove(obj);
+        assert_eq!(resolve_dest(DestRef::Monster(id), &dungeon), dungeon.player.pos());
+        assert_eq!(resolve_dest(DestRef::Object(obj), &dungeon), dungeon.player.pos());
     }
 
     #[test]

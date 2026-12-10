@@ -141,25 +141,10 @@ pub fn set_room_goldval(room: Option<usize>, value: i32) {
     DUNGEON.with_level_mut(|level| level.set_room_goldval(room, value));
 }
 
-/// Stable per-room gold positions, mirrored out of `Level` so a
-/// [`crate::entity::player::DestRef::RoomGold`] chase target can name a room
-/// without borrowing the locked level. Kept in sync by level population
-/// (`presence::place_room_contents`) and save restore.
-///
-/// Owned by [`crate::game::globals`] and re-exported here for callers that
-/// reach it through `crate::game::…`.
-pub use crate::game::globals::ROOM_GOLD;
-
-/// The stable gold-stash position of `reference` (or `None` when out of range).
-///
-/// The slot lives in the process-wide [`ROOM_GOLD`] array, so it does not
-/// borrow the level lock.
+/// The gold-stash position of the room, if the room index is valid.
 #[inline]
-pub unsafe fn room_gold_pos(room: Option<usize>) -> Option<IVec2> {
-    match room {
-        Some(i) if i < GameConfig::MAX_ROOMS => Some(ROOM_GOLD[i]),
-        _ => None,
-    }
+pub fn room_gold_pos(room: Option<usize>) -> Option<IVec2> {
+    DUNGEON.with_level(|level| level.room_gold_pos(room?))
 }
 
 /// The `(position, size)` of the room `reference` points to.

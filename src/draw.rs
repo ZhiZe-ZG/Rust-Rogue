@@ -64,9 +64,6 @@ const LAMPDIST: i32 = 3;
 
 // ─── Process-wide flags read by the draw loop ────────────────────────────────
 
-use crate::game::globals::{
-    after, running,
-};
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -422,7 +419,7 @@ pub unsafe fn look(wakeup: u8, random: &mut Random, see_floor: &AtomicU8, jump: 
     ex = hero.x + 1;
     sx = hero.x - 1;
     sy = hero.y - 1;
-    if door_stop.load(Ordering::Relaxed) != 0 && firstmove.load(Ordering::Relaxed) == 0 && running != 0 {
+    if door_stop.load(Ordering::Relaxed) != 0 && firstmove.load(Ordering::Relaxed) == 0 && DUNGEON.command_state.running.load(Ordering::Relaxed) != 0 {
         sumhero = hero.y + hero.x;
         diffhero = hero.y - hero.x;
     }
@@ -480,7 +477,7 @@ pub unsafe fn look(wakeup: u8, random: &mut Random, see_floor: &AtomicU8, jump: 
                         .unwrap_or(false);
                     if player_has(MonsterFlags::SEEMONST) && invis {
                         if door_stop.load(Ordering::Relaxed) != 0 && firstmove.load(Ordering::Relaxed) == 0 {
-                            running = false as u8;
+                            DUNGEON.command_state.running.store(false as u8, Ordering::Relaxed);
                         }
                         continue;
                     }
@@ -490,7 +487,7 @@ pub unsafe fn look(wakeup: u8, random: &mut Random, see_floor: &AtomicU8, jump: 
                             x,
                             random,
                             &DUNGEON,
-                            &raw const crate::game::globals::monsters,
+                            &DUNGEON.monster_info,
                         );
                     }
                     if see_monst(id, &DUNGEON) != 0 {
@@ -528,7 +525,7 @@ pub unsafe fn look(wakeup: u8, random: &mut Random, see_floor: &AtomicU8, jump: 
                 crate::ui::terminal::UI.write_glyph((ch as u8) as char);
             }
 
-            if door_stop.load(Ordering::Relaxed) != 0 && firstmove.load(Ordering::Relaxed) == 0 && running != 0 {
+            if door_stop.load(Ordering::Relaxed) != 0 && firstmove.load(Ordering::Relaxed) == 0 && DUNGEON.command_state.running.load(Ordering::Relaxed) != 0 {
                 if runch.get() == crate::direction::Direction::West && x == ex {
                     continue;
                 }
@@ -556,7 +553,7 @@ pub unsafe fn look(wakeup: u8, random: &mut Random, see_floor: &AtomicU8, jump: 
 
                 if ch == DOOR as i32 {
                     if x == hero.x || y == hero.y {
-                        running = false as u8;
+                        DUNGEON.command_state.running.store(false as u8, Ordering::Relaxed);
                     }
                 } else if ch == PASSAGE as i32 {
                     if x == hero.x || y == hero.y {
@@ -568,16 +565,16 @@ pub unsafe fn look(wakeup: u8, random: &mut Random, see_floor: &AtomicU8, jump: 
                     || ch == b' ' as i32
                 {
                 } else {
-                    running = false as u8;
+                    DUNGEON.command_state.running.store(false as u8, Ordering::Relaxed);
                 }
             }
         }
     }
 
     if stop_at_intersection(door_stop, firstmove, passcount) {
-        running = false as u8;
+        DUNGEON.command_state.running.store(false as u8, Ordering::Relaxed);
     }
-    if running == 0 || jump.load(Ordering::Relaxed) == 0 {
+    if DUNGEON.command_state.running.load(Ordering::Relaxed) == 0 || jump.load(Ordering::Relaxed) == 0 {
         crate::ui::terminal::UI.write_glyph_at(IVec2::new(hero.x, hero.y), '@');
     }
 }
@@ -622,7 +619,7 @@ fn update_lamp_history(history: &LampHistory, hero: IVec2,
 /// trip_ch:
 /// Maybe trip on a hallucination — randomize a visible glyph.
 pub unsafe fn trip_ch(y: i32, x: i32, ch: i32, random: &mut Random) -> i32 {
-    if player_has(MonsterFlags::HALU) && after != 0 {
+    if player_has(MonsterFlags::HALU) && DUNGEON.command_state.after.load(Ordering::Relaxed) != 0 {
         let tile = ch as u8;
         if tile != FLOOR
             && tile != PASSAGE

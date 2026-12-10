@@ -5,7 +5,7 @@
 use crate::machdep::setup;
 use crate::options::read_line;
 use crate::startup::{main_loop_step, request_exit};
-use crate::state::{rs_restore_file, rs_save_file};
+use crate::state::{restore_dungeon, rs_save_file};
 use crate::ui::input::{self, readchar};
 use crate::ui::output::{self, msg_str};
 use crate::ui::terminal;
@@ -257,7 +257,7 @@ unsafe fn restore_with_dungeon(file: &str, dungeon: &crate::dungeon::Dungeon) ->
     }
 
     setup();
-    if let Err(source) = rs_restore_file(&mut inf) {
+    if let Err(source) = restore_dungeon(&mut inf, dungeon, &crate::ui::terminal::UI) {
         output::flush_now();
         return Err(RestoreError::ReadState {
             path: path.clone(),
@@ -265,7 +265,7 @@ unsafe fn restore_with_dungeon(file: &str, dungeon: &crate::dungeon::Dungeon) ->
         });
     }
 
-    if master_mode_enabled == 0 || crate::wizard::wizard_mode() == 0 {
+    if master_mode_enabled == 0 || dungeon.wizard_mode() == 0 {
         if let Err(source) = std::fs::remove_file(&path) {
             output::flush_now();
             return Err(RestoreError::RemoveFile {

@@ -2,9 +2,7 @@
 //!
 //! Mirrors the process-wide storage the original C code declared in
 //! `extern.c` and `init.c`: material tables, monster state, and other globals.
-use crate::config::GameConfig;
 use crate::entity::stats::Stats;
-use glam::IVec2;
 
 const MAXSTR: usize = 1024;
 
@@ -55,19 +53,9 @@ pub struct ObjInfo {
 /// Immutable: this is a build-time configuration constant in the original
 /// (`allscore` was only ever read).
 pub const ALLSCORE: u8 = 1;
-/// Daemon scheduling phase flag.
-pub static mut after: u8 = 0;
-/// Whether the player has hit during the current action.
-pub static mut has_hit: u8 = 0;
-/// Enables the kamikaze combat behavior.
-pub static mut kamikaze: u8 = 0;
-/// Whether the player is currently running.
-pub static mut running: u8 = 0;
 /// Message output is always verbose; this flag is not configurable at runtime.
 #[allow(non_upper_case_globals)]
 pub const terse: u8 = 0;
-/// Whether the player is dead or dying.
-pub static mut to_death: u8 = 0;
 /// Whether master-mode features are available.
 #[allow(non_upper_case_globals)]
 pub const master_mode_enabled: u8 = 1;
@@ -78,13 +66,9 @@ pub const master_mode_enabled: u8 = 1;
 pub const NUMSCORES: u32 = 10;
 /// The number label for the scoreboard (`NUMNAME` from config.h).
 pub const NUMNAME: &str = "Ten";
-/// Maximum hit value reached by the player.
-pub static mut max_hit: i32 = 0;
 /// Armor class values indexed by armor kind.
 #[allow(non_upper_case_globals)]
 pub const a_class: [i32; MAXARMORS] = [8, 7, 7, 6, 5, 4, 4, 3];
-/// Current weapon-versus-foe hit value.
-pub static mut vf_hit: i32 = 0;
 /// Experience thresholds for each player level.
 #[allow(non_upper_case_globals)]
 pub const e_levels: [i32; 21] = [
@@ -99,13 +83,8 @@ pub const e_levels: [i32; 21] = [
 // `game/game.rs`). They are process-wide game state, so they now live beside
 // the rest of the globals and are referenced through this module.
 
-/// Stable per-room gold positions, mirrored out of `Level` so a room-gold
-/// chase target can name a room without borrowing the locked level. Kept in
-/// sync by level population (`presence::place_room_contents`) and save
-/// restore.
-pub static mut ROOM_GOLD: [IVec2; GameConfig::MAX_ROOMS] = [IVec2::ZERO; GameConfig::MAX_ROOMS];
 /// Static monster definitions used by combat and level generation.
-pub static mut monsters: [MonsterInfo; MAXMONSTERS] = [
+pub const MONSTER_DEFAULTS: [MonsterInfo; MAXMONSTERS] = [
     MonsterInfo {
         m_name: "aquator",
         m_carry: 0,
@@ -473,7 +452,7 @@ pub static mut monsters: [MonsterInfo; MAXMONSTERS] = [
 ];
 
 /// Base definitions for generic object kinds.
-pub static mut things: [ObjInfo; NUMTHINGS] = [
+pub const THINGS_DEFAULTS: [ObjInfo; NUMTHINGS] = [
     ObjInfo {
         oi_name: "potion",
         oi_prob: 0,
@@ -526,7 +505,7 @@ pub static mut things: [ObjInfo; NUMTHINGS] = [
 ];
 
 /// Armor definitions and mutable identification state.
-pub static mut arm_info: [ObjInfo; MAXARMORS] = [
+pub const ARM_INFO_DEFAULTS: [ObjInfo; MAXARMORS] = [
     ObjInfo {
         oi_name: "leather armor",
         oi_prob: 20,
@@ -586,7 +565,7 @@ pub static mut arm_info: [ObjInfo; MAXARMORS] = [
 ];
 
 /// Potion definitions and mutable identification state.
-pub static mut pot_info: [ObjInfo; MAXPOTIONS] = [
+pub const POT_INFO_DEFAULTS: [ObjInfo; MAXPOTIONS] = [
     ObjInfo {
         oi_name: "confusion",
         oi_prob: 7,
@@ -688,7 +667,7 @@ pub static mut pot_info: [ObjInfo; MAXPOTIONS] = [
 ];
 
 /// Ring definitions and mutable identification state.
-pub static mut ring_info: [ObjInfo; MAXRINGS] = [
+pub const RING_INFO_DEFAULTS: [ObjInfo; MAXRINGS] = [
     ObjInfo {
         oi_name: "protection",
         oi_prob: 9,
@@ -790,7 +769,7 @@ pub static mut ring_info: [ObjInfo; MAXRINGS] = [
 ];
 
 /// Scroll definitions and mutable identification state.
-pub static mut scr_info: [ObjInfo; MAXSCROLLS] = [
+pub const SCR_INFO_DEFAULTS: [ObjInfo; MAXSCROLLS] = [
     ObjInfo {
         oi_name: "monster confusion",
         oi_prob: 7,
@@ -920,7 +899,7 @@ pub static mut scr_info: [ObjInfo; MAXSCROLLS] = [
 ];
 
 /// Weapon definitions and mutable identification state.
-pub static mut weap_info: [ObjInfo; MAXWEAPONS + 1] = [
+pub const WEAP_INFO_DEFAULTS: [ObjInfo; MAXWEAPONS + 1] = [
     ObjInfo {
         oi_name: "mace",
         oi_prob: 11,
@@ -994,7 +973,7 @@ pub static mut weap_info: [ObjInfo; MAXWEAPONS + 1] = [
 ];
 
 /// Wand and staff definitions and mutable identification state.
-pub static mut ws_info: [ObjInfo; MAXSTICKS] = [
+pub const WS_INFO_DEFAULTS: [ObjInfo; MAXSTICKS] = [
     ObjInfo {
         oi_name: "light",
         oi_prob: 12,
@@ -1095,16 +1074,9 @@ pub static mut ws_info: [ObjInfo; MAXSTICKS] = [
     },
 ];
 
-// ─── Safe accessors for globals consumed by the UI layer ─────────────────────
-//
-// The statics above remain `static mut` (they are still shared with the
-// save/restore layer), but UI code reads and writes them through these small
-// wrappers so it does not have to open `unsafe` blocks itself.
-
-/// The monster stat-table entry at `index`, by value (`MonsterInfo` is `Copy`).
-#[inline]
+/// Read a monster definition by value.
 pub fn monster_info(index: usize) -> MonsterInfo {
-    unsafe { monsters[index] }
+    crate::dungeon::DUNGEON.monster_info.read().unwrap()[index]
 }
 
 // ─── Storage-free compatibility accessors for dungeon-owned paths ────────────

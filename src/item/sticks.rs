@@ -149,8 +149,8 @@ pub(crate) unsafe fn fix_stick_in(objects: &ThingArena, id: ThingId, random: &mu
 pub unsafe fn do_zap(
     random: &mut Random,
     dungeon: &Dungeon,
-    ws_info: *mut [ObjInfo],
-    after: *mut u8,
+    ws_info: &std::sync::RwLock<[ObjInfo; 14]>,
+    after: &std::sync::atomic::AtomicU8,
     delta: IVec2,
     terse: u8,
     again: u8,
@@ -170,16 +170,16 @@ pub unsafe fn do_zap(
     weap_info: &[ObjInfo],
     count: &std::sync::atomic::AtomicI32,
     quiet: &std::sync::atomic::AtomicI32,
-    has_hit: *mut u8,
-    to_death: *mut u8,
-    kamikaze: *mut u8,
-    vf_hit: *mut i32,
+    has_hit: &std::sync::atomic::AtomicU8,
+    to_death: &std::sync::atomic::AtomicU8,
+    kamikaze: &std::sync::atomic::AtomicU8,
+    vf_hit: &std::sync::atomic::AtomicI32,
     fight_flush: &std::sync::atomic::AtomicU8,
-    monsters: *mut [MonsterInfo; 26],
+    monsters: &std::sync::RwLock<[MonsterInfo; 26]>,
     e_levels: *const [i32; 21],
 ) {
     // The live stick table stays raw while the selection prompt can reenter.
-    let ws_names = (&*ws_info).to_vec();
+    let ws_names = ws_info.read().unwrap().to_vec();
     let Some(obj) = get_item_id("zap with", ItemFilter::Category(ItemType::STICK), dungeon, after, again, l_last_comm, l_last_dir, l_last_pick, last_comm, last_dir, last_pick, mpos, msg_esc, terse, inv_describe, arm_info, pot_info, ring_info, scr_info, weap_info, &ws_names).selected() else {
         return;
     };
@@ -187,7 +187,7 @@ pub unsafe fn do_zap(
         dungeon.objects.with_object(obj, |o| o.o_type),
         Some(ItemType::Stick(_))
     ) {
-        *after = false as u8;
+        after.store(false as u8, std::sync::atomic::Ordering::Relaxed);
         msg_str("you can't zap with that!");
         return;
     }
@@ -200,7 +200,7 @@ pub unsafe fn do_zap(
 
     match kind {
         Some(StickType::Light) => {
-            (&mut *ws_info)[StickType::Light.index()].oi_know = true;
+            ws_info.write().unwrap()[StickType::Light.index()].oi_know = true;
             msg_str("the corridor glows and then fades");
         }
         Some(StickType::Drain) => {
@@ -229,7 +229,7 @@ pub unsafe fn do_zap(
             }
         }
         Some(StickType::Missile) => {
-            (&mut *ws_info)[StickType::Missile.index()].oi_know = true;
+            ws_info.write().unwrap()[StickType::Missile.index()].oi_know = true;
             let bolt = crate::item::arena::new_item_id(&dungeon.objects);
             let launch = dungeon.player.weapon_which();
             dungeon.objects.with_object_mut(bolt, |o| {
@@ -292,7 +292,7 @@ pub unsafe fn do_zap(
                 to_death, kamikaze, vf_hit, fight_flush, monsters,
                 &combat_weap_info, e_levels);
             if let Some(kind) = kind {
-                (&mut *ws_info)[kind.index()].oi_know = true;
+                ws_info.write().unwrap()[kind.index()].oi_know = true;
             }
         }
         Some(StickType::Nop) => {}
@@ -330,12 +330,12 @@ pub unsafe fn fire_bolt(
     dungeon: &Dungeon,
     count: &std::sync::atomic::AtomicI32,
     quiet: &std::sync::atomic::AtomicI32,
-    has_hit: *mut u8,
-    to_death: *mut u8,
-    kamikaze: *mut u8,
-    vf_hit: *mut i32,
+    has_hit: &std::sync::atomic::AtomicU8,
+    to_death: &std::sync::atomic::AtomicU8,
+    kamikaze: &std::sync::atomic::AtomicU8,
+    vf_hit: &std::sync::atomic::AtomicI32,
     fight_flush: &std::sync::atomic::AtomicU8,
-    monsters: *mut [MonsterInfo; 26],
+    monsters: &std::sync::RwLock<[MonsterInfo; 26]>,
     weap_info: *const [ObjInfo; 10],
     e_levels: *const [i32; 21],
 ) {
@@ -391,8 +391,9 @@ mod tests {
         let _: unsafe fn(
             IVec2, IVec2, &str, &mut Random, &Dungeon,
             &std::sync::atomic::AtomicI32, &std::sync::atomic::AtomicI32,
-            *mut u8, *mut u8, *mut u8, *mut i32, &std::sync::atomic::AtomicU8,
-            *mut [MonsterInfo; 26], *const [ObjInfo; 10], *const [i32; 21],
+            &std::sync::atomic::AtomicU8, &std::sync::atomic::AtomicU8,
+            &std::sync::atomic::AtomicU8, &std::sync::atomic::AtomicI32, &std::sync::atomic::AtomicU8,
+            &std::sync::RwLock<[MonsterInfo; 26]>, *const [ObjInfo; 10], *const [i32; 21],
         ) = fire_bolt;
     }
 

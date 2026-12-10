@@ -36,7 +36,7 @@ pub use crate::game::globals::MonsterInfo;
 /// [`crate::game::globals`] (`Aquator` = index 0 … `Zombie` = index 25), so
 /// [`MonsterType::index`] is a direct table index and [`MonsterType::glyph`]
 /// reproduces the original `'A'..='Z'` byte used by the save format and by
-/// [`crate::game::globals::monsters`].
+/// [`crate::game::globals::MONSTER_DEFAULTS`].
 #[repr(u8)]
 #[derive(Copy, Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum MonsterType {
@@ -242,7 +242,7 @@ pub unsafe fn randmonster(wander: bool, random: &mut Random, dungeon: &Dungeon) 
 /// Initializes the already-spawned monster `id` and places it on the map.
 pub unsafe fn new_monster_id(
     id: MonsterId, monster_type: MonsterType, cp: IVec2, random: &mut Random,
-    dungeon: &Dungeon, monsters: *const [MonsterInfo; 26],
+    dungeon: &Dungeon, monsters: &std::sync::RwLock<[MonsterInfo; 26]>,
 ) {
     let level = dungeon.current_depth();
     let mut lev_add = level - GameConfig::AMULET_LEVEL;
@@ -257,7 +257,7 @@ pub unsafe fn new_monster_id(
     // Record the monster in the per-cell occupancy map.
     dungeon.monster_map.set(cp.y as usize, cp.x as usize, Some(id));
 
-    let mp = (*monsters)[monster_type.index()];
+    let mp = monsters.read().unwrap()[monster_type.index()];
     dungeon.monster_list.with_mut(id, |t| {
         let Thing::Monster { data } = t else {
             return;
@@ -318,7 +318,7 @@ fn exp_add_for(level: i32, max_hp: i32) -> i32 {
 /// Spawns a wandering monster in a different room and sets it running toward the hero.
 pub unsafe fn wanderer(
     random: &mut Random, dungeon: &Dungeon,
-    monsters: *const [MonsterInfo; 26], wizard: bool,
+    monsters: &std::sync::RwLock<[MonsterInfo; 26]>, wizard: bool,
 ) {
     let id = dungeon.monster_list.spawn_actor();
     let mut cp;
@@ -355,7 +355,7 @@ pub unsafe fn wanderer(
     if wizard {
         let name = dungeon.monster_list
             .with(id, |t| match t {
-                Thing::Monster { data } => data.t_type.map_or("", |m| m.name(&*monsters)).to_string(),
+                Thing::Monster { data } => data.t_type.map_or("", |m| m.name(&*monsters.read().unwrap())).to_string(),
                 Thing::Object { .. } => String::new(),
             })
             .unwrap_or_default();
@@ -366,7 +366,7 @@ pub unsafe fn wanderer(
 /// Wakes and updates an adjacent monster's pursuit behavior and special gaze logic.
 pub unsafe fn wake_monster(
     y: i32, x: i32, random: &mut Random, dungeon: &Dungeon,
-    monsters: *const [MonsterInfo; 26],
+    monsters: &std::sync::RwLock<[MonsterInfo; 26]>,
 ) -> Option<MonsterId> {
     let Some(id) = dungeon.monster_map.at(y as usize, x as usize) else {
         flush_now();
@@ -453,7 +453,7 @@ pub unsafe fn give_pack_id(
     id: MonsterId,
     random: &mut Random,
     dungeon: &Dungeon,
-    monsters: *const [MonsterInfo; 26],
+    monsters: &std::sync::RwLock<[MonsterInfo; 26]>,
     things: *const [ObjInfo; 7],
     arm_info: *const [ObjInfo; 8],
     pot_info: *const [ObjInfo; 14],
@@ -470,7 +470,7 @@ pub unsafe fn give_pack_id(
             Thing::Object { .. } => None,
         })
         .flatten();
-    let carry = (*monsters)[kind.map_or(0, |m| m.index())].m_carry;
+    let carry = monsters.read().unwrap()[kind.map_or(0, |m| m.index())].m_carry;
     if dungeon.current_depth() >= dungeon.max_depth()
         && random.rnd(100) < carry
     {

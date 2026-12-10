@@ -18,17 +18,16 @@
 
 use crate::game::globals;
 use crate::rnd::Random;
-use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 const EMPTY: i32 = 0;
 const DAEMON: i32 = -1;
 const MAXDAEMONS: usize = 20;
-static LAST_RENDERED_LEVEL: AtomicU64 = AtomicU64::new(u64::MAX);
 
 unsafe fn render_current_level(random: &mut Random) {
     let generation = crate::level::with_current_level(|level| level.generation());
-    if LAST_RENDERED_LEVEL.swap(generation, Ordering::Relaxed) != generation {
+    if crate::ui::terminal::UI.level_needs_render(generation) {
         crate::ui::terminal::UI.clear();
         let hero = crate::dungeon::DUNGEON.player.pos();
         crate::draw::enter_room(hero, random);
@@ -82,31 +81,30 @@ impl Daemon {
             Daemon::Runners => crate::entity::chase::runners(
                 random,
                 &crate::dungeon::DUNGEON,
-                &raw mut globals::running,
+                &crate::dungeon::DUNGEON.command_state.running,
                 &crate::dungeon::DUNGEON.command_state.count,
                 &crate::dungeon::DUNGEON.player.quiet,
-                &raw mut globals::to_death,
-                &raw mut globals::kamikaze,
-                &raw mut globals::has_hit,
-                &raw mut globals::max_hit,
+                &crate::dungeon::DUNGEON.command_state.to_death,
+                &crate::dungeon::DUNGEON.command_state.kamikaze,
+                &crate::dungeon::DUNGEON.command_state.has_hit,
+                &crate::dungeon::DUNGEON.command_state.max_hit,
                 &crate::dungeon::DUNGEON.command_state.no_command,
-                &raw mut globals::vf_hit,
+                &crate::dungeon::DUNGEON.command_state.vf_hit,
                 &crate::dungeon::DUNGEON.player.purse,
                 crate::dungeon::DUNGEON.fight_flush_atomic(),
                 &globals::e_levels,
-                &raw mut globals::monsters,
+                &crate::dungeon::DUNGEON.monster_info,
                 &crate::dungeon::DUNGEON.player.inpack,
                 &crate::dungeon::DUNGEON.command_state.last_pick,
                 &crate::dungeon::DUNGEON.player.pack_used,
                 true,
-                &raw const globals::arm_info,
-                &raw const globals::pot_info,
-                &raw const globals::ring_info,
-                &raw const globals::scr_info,
-                &raw const globals::weap_info,
-                &raw const globals::ws_info,
+                &{ crate::dungeon::DUNGEON.arm_info.read().unwrap().clone() },
+                &{ crate::dungeon::DUNGEON.pot_info.read().unwrap().clone() },
+                &{ crate::dungeon::DUNGEON.ring_info.read().unwrap().clone() },
+                &{ crate::dungeon::DUNGEON.scr_info.read().unwrap().clone() },
+                &{ crate::dungeon::DUNGEON.weap_info.read().unwrap().clone() },
+                &{ crate::dungeon::DUNGEON.ws_info.read().unwrap().clone() },
                 crate::dungeon::DUNGEON.see_floor_atomic(),
-                &raw const globals::ROOM_GOLD,
                 &crate::dungeon::DUNGEON.player.max_stats,
             ),
             Daemon::Swander => crate::daemons::swander(),
@@ -632,7 +630,7 @@ mod tests {
     fn ui_render_daemon_flushes_pending_frame() {
         crate::ui::output::refresh();
 
-        unsafe { Daemon::UiRender.run(0, &mut crate::rnd::RNG.lock().unwrap()) };
+        unsafe { Daemon::UiRender.run(0, &mut crate::dungeon::DUNGEON.random.lock().unwrap()) };
 
         assert!(!crate::ui::output::render_pending());
     }

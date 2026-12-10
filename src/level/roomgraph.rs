@@ -141,7 +141,6 @@ fn neighbors(room: usize) -> impl Iterator<Item = usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rnd::RNG;
 
     #[test]
     fn neighbors_are_orthogonal_and_in_grid() {
@@ -164,7 +163,7 @@ mod tests {
                 *is_gone = true;
             }
         }
-        let mut random = RNG.lock().unwrap();
+        let mut random = crate::dungeon::DUNGEON.random.lock().unwrap();
         assert!(RoomGraph::plan_connections(&gone, &mut random)
             .connections()
             .is_empty());
@@ -173,7 +172,7 @@ mod tests {
     #[test]
     fn plan_connections_connects_all_live_rooms() {
         let gone = [false; GameConfig::MAX_ROOMS];
-        let mut random = RNG.lock().unwrap();
+        let mut random = crate::dungeon::DUNGEON.random.lock().unwrap();
         let graph = RoomGraph::plan_connections(&gone, &mut random);
         let connections = graph.connections();
         let live = GameConfig::MAX_ROOMS;

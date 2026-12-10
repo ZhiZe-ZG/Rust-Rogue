@@ -405,7 +405,7 @@ pub(crate) unsafe fn new_thing_in(
 pub unsafe fn drop(
     random: &mut Random,
     dungeon: &Dungeon,
-    after: *mut u8,
+    after: &std::sync::atomic::AtomicU8,
     again: u8,
     inpack: &std::sync::atomic::AtomicI32,
     l_last_comm: Command,

@@ -1,7 +1,7 @@
 //! Command help and map-symbol identification.
 
 use crate::config::GameConfig;
-use crate::game::globals::monsters;
+use crate::game::globals::MONSTER_DEFAULTS;
 use crate::ui::input::{readchar, wait_for};
 use crate::ui::output;
 use crate::ui::output::msg_str;
@@ -235,7 +235,7 @@ pub(crate) unsafe fn identify() {
     }
 
     let description = if (b'A' as i32..=b'Z' as i32).contains(&ch) {
-        monsters[(ch - b'A' as i32) as usize].m_name.to_owned()
+        MONSTER_DEFAULTS[(ch - b'A' as i32) as usize].m_name.to_owned()
     } else {
         IDENT_ITEMS
             .iter()

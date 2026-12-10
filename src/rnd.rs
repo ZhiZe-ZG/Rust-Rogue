@@ -1,27 +1,15 @@
 //! Random number generation.
 //!
-//! Provides the legacy random-number contracts through the shared, seedable
-//! [`RNG`] owner so generated levels and save files stay deterministic.
+//! Provides the legacy random-number contracts through a seedable generator.
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
-use std::sync::{LazyLock, Mutex};
-
-/// A seedable random-number generator.
-///
-/// Owns only the generator state; synchronization is provided by [`RNG`].
+/// Owns the live generator state for one game.
 pub struct Random {
     state: StdRng,
 }
 
-/// The single process-wide random-number generator.
-///
-/// Release the mutex guard before calling code that may use this generator
-/// again. In compound expressions, use a scoped local guard and return only
-/// the generated value so nested draws cannot attempt to lock it twice.
-pub static RNG: LazyLock<Mutex<Random>> = LazyLock::new(|| Mutex::new(Random::new()));
-
 impl Random {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             state: StdRng::from_seed([0x5eu8; 32]),
         }

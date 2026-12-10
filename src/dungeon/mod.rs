@@ -9,7 +9,7 @@
 use std::sync::atomic::{AtomicI32, AtomicU8, Ordering};
 use std::fs::File;
 use std::path::Path;
-use std::sync::{Mutex, RwLock};
+use std::sync::{LazyLock, Mutex, RwLock};
 
 use glam::IVec2;
 
@@ -48,8 +48,7 @@ impl Default for LampHistory {
     fn default() -> Self { Self::new() }
 }
 
-/// Process-wide owner of the live dungeon level, its counters, and the live
-/// monsters, objects, and player.
+/// Owns one dungeon’s level, player, live entities, and gameplay state.
 ///
 /// Replaces the scattered process-wide globals of the legacy engine (the
 /// `CURRENT_LEVEL` singleton, the `max_level`/`no_food` counters, the
@@ -58,6 +57,16 @@ impl Default for LampHistory {
 /// same scoped-closure access pattern (see [`Dungeon::with_level`]).
 pub struct Dungeon {
     playing: AtomicU8,
+    wizard_mode: AtomicI32,
+    pub(crate) arm_info: RwLock<[crate::game::globals::ObjInfo; 8]>,
+    pub(crate) pot_info: RwLock<[crate::game::globals::ObjInfo; 14]>,
+    pub(crate) ring_info: RwLock<[crate::game::globals::ObjInfo; 14]>,
+    pub(crate) scr_info: RwLock<[crate::game::globals::ObjInfo; 18]>,
+    pub(crate) weap_info: RwLock<[crate::game::globals::ObjInfo; 10]>,
+    pub(crate) ws_info: RwLock<[crate::game::globals::ObjInfo; 14]>,
+    pub(crate) things: RwLock<[crate::game::globals::ObjInfo; 7]>,
+    pub(crate) monster_info: RwLock<[crate::game::globals::MonsterInfo; 26]>,
+    pub(crate) random: LazyLock<Mutex<Random>>,
     home: RwLock<String>,
     save_file_name: RwLock<String>,
     release: RwLock<String>,
@@ -116,6 +125,14 @@ pub struct Dungeon {
 }
 
 impl Dungeon {
+    pub(crate) fn wizard_mode(&self) -> i32 {
+        self.wizard_mode.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_wizard_mode(&self, value: i32) {
+        self.wizard_mode.store(value, Ordering::Relaxed);
+    }
+
     /// Unlink all floor items, then discard them from the object arena.
     /// The level lock is released before acquiring any arena lock.
     pub fn clear_items(&self) {
@@ -129,6 +146,16 @@ impl Dungeon {
     pub const fn empty() -> Self {
         Self {
             playing: AtomicU8::new(1),
+            wizard_mode: AtomicI32::new(0),
+            arm_info: RwLock::new(crate::game::globals::ARM_INFO_DEFAULTS),
+            pot_info: RwLock::new(crate::game::globals::POT_INFO_DEFAULTS),
+            ring_info: RwLock::new(crate::game::globals::RING_INFO_DEFAULTS),
+            scr_info: RwLock::new(crate::game::globals::SCR_INFO_DEFAULTS),
+            weap_info: RwLock::new(crate::game::globals::WEAP_INFO_DEFAULTS),
+            ws_info: RwLock::new(crate::game::globals::WS_INFO_DEFAULTS),
+            things: RwLock::new(crate::game::globals::THINGS_DEFAULTS),
+            monster_info: RwLock::new(crate::game::globals::MONSTER_DEFAULTS),
+            random: LazyLock::new(|| Mutex::new(Random::new())),
             home: RwLock::new(String::new()),
             save_file_name: RwLock::new(String::new()),
             release: RwLock::new(String::new()),
@@ -668,6 +695,24 @@ mod tests {
             assert_eq!(position.y, -position.x);
         }
         thread.join().unwrap();
+    }
+
+    #[test]
+    fn random_streams_and_wizard_mode_belong_to_each_dungeon() {
+        let first = Dungeon::empty();
+        let second = Dungeon::empty();
+        let mut expected = crate::rnd::Random::new();
+        expected.set_seed(12345);
+        second.random.lock().unwrap().set_seed(12345);
+
+        first.set_wizard_mode(1);
+        assert_eq!(second.wizard_mode(), 0);
+        for seed in [33, 44, 55] {
+            let mut first_random = first.random.lock().unwrap();
+            first_random.set_seed(seed);
+            first_random.rnd(1000);
+            assert_eq!(second.random.lock().unwrap().rnd(1000), expected.rnd(1000));
+        }
     }
 
     #[test]

@@ -156,12 +156,12 @@ pub unsafe fn fight(
     dungeon: &Dungeon,
     count: &std::sync::atomic::AtomicI32,
     quiet: &std::sync::atomic::AtomicI32,
-    has_hit: *mut u8,
-    to_death: *mut u8,
-    kamikaze: *mut u8,
-    vf_hit: *mut i32,
+    has_hit: &std::sync::atomic::AtomicU8,
+    to_death: &std::sync::atomic::AtomicU8,
+    kamikaze: &std::sync::atomic::AtomicU8,
+    vf_hit: &std::sync::atomic::AtomicI32,
     fight_flush: &std::sync::atomic::AtomicU8,
-    monsters: *mut [MonsterInfo; 26],
+    monsters: &std::sync::RwLock<[MonsterInfo; 26]>,
     weap_info: *const [ObjInfo; 10],
     e_levels: *const [i32; 21],
 ) -> i32 {
@@ -173,8 +173,8 @@ pub unsafe fn fight(
     };
 
     // Since we are fighting, things are not quiet — no healing.
-    count.store(0, std::sync::atomic::Ordering::Relaxed);
-    quiet.store(0, std::sync::atomic::Ordering::Relaxed);
+    count.store(0, Ordering::Relaxed);
+    quiet.store(0, Ordering::Relaxed);
     runto(mp, random, dungeon, monsters);
 
     // Let him know it was really a xeroc (if it was one).
@@ -209,11 +209,11 @@ pub unsafe fn fight(
 
     let mname = set_mname(tp, random, dungeon, monsters);
     let mut did_hit = false as u8;
-    *has_hit = if terse != 0 && *to_death == 0 {
+    has_hit.store(if terse != 0 && to_death.load(Ordering::Relaxed) == 0 {
         true as u8
     } else {
         false as u8
-    };
+    }, Ordering::Relaxed);
 
     if roll_em_hero_to(tp, weap, thrown, random, dungeon) != 0 {
         did_hit = false as u8;
@@ -231,7 +231,7 @@ pub unsafe fn fight(
             });
             dungeon.player.remove_flag(MonsterFlags::CANHUH);
             endmsg();
-            *has_hit = false as u8;
+            has_hit.store(false as u8, Ordering::Relaxed);
             msg_str(&format!("your hands stop glowing {}", pick_color("red", random)));
         }
         let hp = dungeon.monster_list
@@ -274,19 +274,19 @@ pub unsafe fn attack(
     tp: MonsterId,
     random: &mut Random,
     dungeon: &Dungeon,
-    running: *mut u8,
+    running: &std::sync::atomic::AtomicU8,
     count: &std::sync::atomic::AtomicI32,
     quiet: &std::sync::atomic::AtomicI32,
-    to_death: *mut u8,
-    kamikaze: *mut u8,
-    has_hit: *mut u8,
-    max_hit: *mut i32,
+    to_death: &std::sync::atomic::AtomicU8,
+    kamikaze: &std::sync::atomic::AtomicU8,
+    has_hit: &std::sync::atomic::AtomicU8,
+    max_hit: &std::sync::atomic::AtomicI32,
     no_command: &std::sync::atomic::AtomicI32,
-    vf_hit: *mut i32,
+    vf_hit: &std::sync::atomic::AtomicI32,
     purse: &std::sync::atomic::AtomicI32,
     fight_flush: &std::sync::atomic::AtomicU8,
     e_levels: *const [i32; 21],
-    monsters: *mut [MonsterInfo; 26],
+    monsters: &std::sync::RwLock<[MonsterInfo; 26]>,
     inpack: &std::sync::atomic::AtomicI32,
     last_pick: &crate::command_dispatch::CommandValue<Option<ThingId>>,
     pack_used: &std::sync::Mutex<[u8; 26]>,
@@ -300,17 +300,17 @@ pub unsafe fn attack(
     max_stats: &std::sync::RwLock<Stats>,
 ) -> i32 {
     // Stop running / healing.
-    *running = false as u8;
-    count.store(0, std::sync::atomic::Ordering::Relaxed);
-    quiet.store(0, std::sync::atomic::Ordering::Relaxed);
+    running.store(false as u8, Ordering::Relaxed);
+    count.store(0, Ordering::Relaxed);
+    quiet.store(0, Ordering::Relaxed);
 
     let Some(mon) = Mon::get(tp, dungeon) else {
         return 0;
     };
 
-    if *to_death != 0 && !on_p(tp, MonsterFlags::TARGET, dungeon) {
-        *to_death = false as u8;
-        *kamikaze = false as u8;
+    if to_death.load(Ordering::Relaxed) != 0 && !on_p(tp, MonsterFlags::TARGET, dungeon) {
+        to_death.store(false as u8, Ordering::Relaxed);
+        kamikaze.store(false as u8, Ordering::Relaxed);
     }
 
     if mon.typ == Some(MonsterType::Xeroc)
@@ -333,27 +333,27 @@ pub unsafe fn attack(
 
     if roll_em_to_hero(tp, None, false as u8, random, dungeon) != 0 {
         if mon.typ != Some(MonsterType::IceMonster) {
-            if *has_hit != 0 {
+            if has_hit.load(Ordering::Relaxed) != 0 {
                 addmsg_str(".  ");
             }
             hit(Some(&mname), None, false as u8, random, to_death);
-        } else if *has_hit != 0 {
+        } else if has_hit.load(Ordering::Relaxed) != 0 {
             endmsg();
         }
-        *has_hit = false as u8;
+        has_hit.store(false as u8, Ordering::Relaxed);
 
         if dungeon.player.stats().hit_points <= 0 {
             death(mon.typ.map_or(0, |m| m.glyph()));
             if crate::startup::exit_requested() {
                 return 0;
             }
-        } else if *kamikaze == 0 {
+        } else if kamikaze.load(Ordering::Relaxed) == 0 {
             let damage_dealt = oldhp - dungeon.player.stats().hit_points;
-            if damage_dealt > *max_hit {
-                *max_hit = damage_dealt;
+            if damage_dealt > max_hit.load(Ordering::Relaxed) {
+                max_hit.store(damage_dealt, Ordering::Relaxed);
             }
-            if dungeon.player.stats().hit_points <= *max_hit {
-                *to_death = false as u8;
+            if dungeon.player.stats().hit_points <= max_hit.load(Ordering::Relaxed) {
+                to_death.store(false as u8, Ordering::Relaxed);
             }
         }
 
@@ -364,7 +364,7 @@ pub unsafe fn attack(
                 rust_armor_id(
                     dungeon.player.equipment().armor_id(),
                     dungeon,
-                    *to_death,
+                    to_death.load(Ordering::Relaxed),
                     terse,
                 );
             } else if mtype == Some(MonsterType::IceMonster) {
@@ -393,7 +393,7 @@ pub unsafe fn attack(
                         } else {
                             msg_str("a bite has weakened you");
                         }
-                    } else if *to_death == 0 {
+                    } else if to_death.load(Ordering::Relaxed) == 0 {
                         if terse == 0 {
                             msg_str("a bite momentarily weakens you");
                         } else {
@@ -455,11 +455,13 @@ pub unsafe fn attack(
             } else if mtype == Some(MonsterType::VenusFlytrap) {
                 // Venus flytrap: holds the player, deals ongoing damage
                 dungeon.player.add_flag(MonsterFlags::HELD);
-                *vf_hit += 1;
-                let text = format!("{}x1", *vf_hit);
+                let hit = vf_hit.load(Ordering::Relaxed) + 1;
+                vf_hit.store(hit, Ordering::Relaxed);
+                let text = format!("{hit}x1");
                 let bytes = text.as_bytes();
                 {
-                    let damage = &mut (*monsters)[(b'F' as usize) - (b'A' as usize)].m_stats.damage;
+                    let mut table = monsters.write().unwrap();
+                    let damage = &mut table[(b'F' as usize) - (b'A' as usize)].m_stats.damage;
                     let copy_len = bytes.len().min(damage.len() - 1);
                     damage[..copy_len].copy_from_slice(&bytes[..copy_len]);
                     damage[copy_len] = 0;
@@ -474,19 +476,19 @@ pub unsafe fn attack(
             } else if mtype == Some(MonsterType::Leprechaun) {
                 // Leprechaun: steals gold
                 let level = dungeon.current_depth();
-                let lastpurse = purse.load(std::sync::atomic::Ordering::Relaxed);
-                purse.fetch_sub(random.rnd(50 + 10 * level) + 2, std::sync::atomic::Ordering::Relaxed); // GOLDCALC
+                let lastpurse = purse.load(Ordering::Relaxed);
+                purse.fetch_sub(random.rnd(50 + 10 * level) + 2, Ordering::Relaxed); // GOLDCALC
                 if save(VS_MAGIC, random, dungeon) == 0 {
                     let g = random.rnd(50 + 10 * level) + 2;
-                    purse.fetch_sub(g + g + g + g, std::sync::atomic::Ordering::Relaxed);
+                    purse.fetch_sub(g + g + g + g, Ordering::Relaxed);
                 }
-                purse.fetch_max(0, std::sync::atomic::Ordering::Relaxed);
+                purse.fetch_max(0, Ordering::Relaxed);
                 remove_mon(mon.pos, tp, false as u8, random, dungeon, has_hit,
                     to_death, kamikaze, fight_flush, weap_info);
-                if purse.load(std::sync::atomic::Ordering::Relaxed) != lastpurse {
+                if purse.load(Ordering::Relaxed) != lastpurse {
                     msg_str("your purse feels lighter");
                 }
-                count.store(0, std::sync::atomic::Ordering::Relaxed);
+                count.store(0, Ordering::Relaxed);
                 return -1;
             } else if mtype == Some(MonsterType::Nymph) {
                 // Nymph: steals a magic item
@@ -541,19 +543,19 @@ pub unsafe fn attack(
                     );
                     msg_str(&format!("she stole {name}!"));
                     let _ = dungeon.objects.remove(steal);
-                    count.store(0, std::sync::atomic::Ordering::Relaxed);
+                    count.store(0, Ordering::Relaxed);
                     return -1;
                 }
             }
         }
     } else if mon.typ != Some(MonsterType::IceMonster) {
         // Miss branch
-        if *has_hit != 0 {
+        if has_hit.load(Ordering::Relaxed) != 0 {
             addmsg_str(".  ");
-            *has_hit = false as u8;
+            has_hit.store(false as u8, Ordering::Relaxed);
         }
         if mon.typ == Some(MonsterType::VenusFlytrap) {
-            dungeon.player.with_stats_mut(|stats| stats.hit_points -= *vf_hit);
+            dungeon.player.with_stats_mut(|stats| stats.hit_points -= vf_hit.load(Ordering::Relaxed));
             if dungeon.player.stats().hit_points <= 0 {
                 death(mon.typ.map_or(0, |m| m.glyph()));
                 if crate::startup::exit_requested() {
@@ -564,10 +566,10 @@ pub unsafe fn attack(
         miss(Some(&mname), None, false as u8, random, to_death);
     }
 
-    if fight_flush.load(Ordering::Relaxed) != 0 && *to_death == 0 {
+    if fight_flush.load(Ordering::Relaxed) != 0 && to_death.load(Ordering::Relaxed) == 0 {
         flush_type();
     }
-    count.store(0, std::sync::atomic::Ordering::Relaxed);
+    count.store(0, Ordering::Relaxed);
     0
 }
 
@@ -582,7 +584,7 @@ pub unsafe fn set_mname(
     tp: MonsterId,
     random: &mut Random,
     dungeon: &Dungeon,
-    monsters: *const [MonsterInfo; 26],
+    monsters: &std::sync::RwLock<[MonsterInfo; 26]>,
 ) -> String {
     if see_monst(tp, dungeon) == 0 && !player_has(MonsterFlags::SEEMONST, dungeon) {
         return if terse != 0 {
@@ -609,7 +611,7 @@ pub unsafe fn set_mname(
         } else {
             random.rnd(26) as usize
         };
-        mname = (*monsters)[idx].m_name;
+        mname = monsters.read().unwrap()[idx].m_name;
     } else {
         let idx = dungeon.monster_list
             .with(tp, |t| match t {
@@ -619,7 +621,7 @@ pub unsafe fn set_mname(
                 crate::entity::player::Thing::Object { .. } => 0,
             })
             .unwrap_or(0);
-        mname = (*monsters)[idx].m_name;
+        mname = monsters.read().unwrap()[idx].m_name;
     }
 
     format!("the {mname}")
@@ -876,10 +878,10 @@ pub unsafe fn thunk(
     mname: Option<&str>,
     noend: u8,
     dungeon: &Dungeon,
-    to_death: *const u8,
+    to_death: &std::sync::atomic::AtomicU8,
     weap_info: *const [ObjInfo; 10],
 ) {
-    if *to_death != 0 {
+    if to_death.load(Ordering::Relaxed) != 0 {
         return;
     }
     let weapon_name = weap.and_then(|id| {
@@ -907,9 +909,9 @@ pub unsafe fn hit(
     ee: Option<&str>,
     noend: u8,
     random: &mut Random,
-    to_death: *const u8,
+    to_death: &std::sync::atomic::AtomicU8,
 ) {
-    if *to_death != 0 {
+    if to_death.load(Ordering::Relaxed) != 0 {
         return;
     }
     addmsg_str(&prname(er, true as u8));
@@ -938,9 +940,9 @@ pub unsafe fn miss(
     ee: Option<&str>,
     noend: u8,
     random: &mut Random,
-    to_death: *const u8,
+    to_death: &std::sync::atomic::AtomicU8,
 ) {
-    if *to_death != 0 {
+    if to_death.load(Ordering::Relaxed) != 0 {
         return;
     }
     addmsg_str(&prname(er, true as u8));
@@ -974,10 +976,10 @@ pub unsafe fn bounce(
     mname: Option<&str>,
     noend: u8,
     dungeon: &Dungeon,
-    to_death: *const u8,
+    to_death: &std::sync::atomic::AtomicU8,
     weap_info: *const [ObjInfo; 10],
 ) {
-    if *to_death != 0 {
+    if to_death.load(Ordering::Relaxed) != 0 {
         return;
     }
     let weapon_name = weap.and_then(|id| {
@@ -1006,9 +1008,9 @@ pub unsafe fn remove_mon(
     waskill: u8,
     random: &mut Random,
     dungeon: &Dungeon,
-    has_hit: *mut u8,
-    to_death: *mut u8,
-    kamikaze: *mut u8,
+    has_hit: &std::sync::atomic::AtomicU8,
+    to_death: &std::sync::atomic::AtomicU8,
+    kamikaze: &std::sync::atomic::AtomicU8,
     fight_flush: &std::sync::atomic::AtomicU8,
     weap_info: *const [ObjInfo; 10],
 ) {
@@ -1043,8 +1045,8 @@ pub unsafe fn remove_mon(
     crate::draw::write_cell_glyph(mp, mon.oldch as char);
 
     if on_p(tp, MonsterFlags::TARGET, dungeon) {
-        *kamikaze = false as u8;
-        *to_death = false as u8;
+        kamikaze.store(false as u8, Ordering::Relaxed);
+        to_death.store(false as u8, Ordering::Relaxed);
         if fight_flush.load(Ordering::Relaxed) != 0 {
             flush_type();
         }
@@ -1059,12 +1061,12 @@ pub unsafe fn killed(
     pr: u8,
     random: &mut Random,
     dungeon: &Dungeon,
-    has_hit: *mut u8,
-    to_death: *mut u8,
-    kamikaze: *mut u8,
-    vf_hit: *mut i32,
+    has_hit: &std::sync::atomic::AtomicU8,
+    to_death: &std::sync::atomic::AtomicU8,
+    kamikaze: &std::sync::atomic::AtomicU8,
+    vf_hit: &std::sync::atomic::AtomicI32,
     fight_flush: &std::sync::atomic::AtomicU8,
-    monsters: *mut [MonsterInfo; 26],
+    monsters: &std::sync::RwLock<[MonsterInfo; 26]>,
     weap_info: *const [ObjInfo; 10],
     e_levels: *const [i32; 21],
 ) {
@@ -1078,9 +1080,10 @@ pub unsafe fn killed(
 
     if mtype == Some(MonsterType::VenusFlytrap) {
         dungeon.player.remove_flag(MonsterFlags::HELD);
-        *vf_hit = 0;
+        vf_hit.store(0, Ordering::Relaxed);
         // Reset damage string to "000x0"
-        let damage = &mut (*monsters)[(b'F' as usize) - (b'A' as usize)].m_stats.damage;
+        let mut table = monsters.write().unwrap();
+        let damage = &mut table[(b'F' as usize) - (b'A' as usize)].m_stats.damage;
         damage[..b"000x0\0".len()].copy_from_slice(b"000x0\0");
     } else if mtype == Some(MonsterType::Leprechaun) {
         let tp_room = mon.room;
@@ -1112,9 +1115,9 @@ pub unsafe fn killed(
         to_death, kamikaze, fight_flush, weap_info);
 
     if pr != 0 {
-        if *has_hit != 0 {
+        if has_hit.load(Ordering::Relaxed) != 0 {
             addmsg_str(".  Defeated ");
-            *has_hit = false as u8;
+            has_hit.store(false as u8, Ordering::Relaxed);
         } else {
             if terse == 0 {
                 addmsg_str("you have ");

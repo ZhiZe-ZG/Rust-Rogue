@@ -25,7 +25,7 @@ pub unsafe fn wear(
     random: &mut Random,
     dungeon: &Dungeon,
     terse: u8,
-    after: *mut u8,
+    after: &std::sync::atomic::AtomicU8,
     again: u8,
     l_last_comm: Command,
     l_last_dir: Direction,
@@ -53,7 +53,7 @@ pub unsafe fn wear(
             addmsg_str(".  You'll have to take it off first");
         }
         endmsg();
-        *after = false as u8;
+        after.store(false as u8, std::sync::atomic::Ordering::Relaxed);
         return;
     }
 
@@ -85,7 +85,7 @@ pub unsafe fn take_off(
     random: &mut Random,
     dungeon: &Dungeon,
     terse: u8,
-    after: *mut u8,
+    after: &std::sync::atomic::AtomicU8,
     inv_describe: bool,
     arm_info: &[ObjInfo],
     pot_info: &[ObjInfo],
@@ -96,7 +96,7 @@ pub unsafe fn take_off(
     max_stats: &std::sync::RwLock<Stats>,
 ) {
     let Some(obj) = dungeon.player.equipment().armor_id() else {
-        *after = false as u8;
+        after.store(false as u8, std::sync::atomic::Ordering::Relaxed);
         if terse != 0 {
             msg_str("not wearing armor");
         } else {

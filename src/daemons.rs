@@ -40,7 +40,7 @@ const STARVETIME: i32 = 850;
 // ─── Extern C globals ────────────────────────────────────────────────────────
 
 use crate::game::globals::{
-    after, running, terse, to_death,
+    terse,
 };
 
 // ─── Module-local helpers ─────────────────────────────────────────────────────
@@ -125,7 +125,7 @@ pub unsafe fn rollwand(random: &mut Random) {
             wanderer(
                 random,
                 &DUNGEON,
-                &raw const crate::game::globals::monsters,
+                &DUNGEON.monster_info,
                 crate::wizard::is_wizard(),
             );
             kill_daemon(Daemon::Rollwand);
@@ -241,8 +241,8 @@ pub unsafe fn stomach(random: &mut Random, no_command: &std::sync::atomic::Atomi
 
     if DUNGEON.player.hungry_state.load(Ordering::Relaxed) != orig_hungry {
         DUNGEON.player.remove_flag(MonsterFlags::RUN);
-        running = false as u8;
-        to_death = false as u8;
+        DUNGEON.command_state.running.store(false as u8, Ordering::Relaxed);
+        DUNGEON.command_state.to_death.store(false as u8, Ordering::Relaxed);
         DUNGEON.command_state.count.store(0, Ordering::Relaxed);
     }
 }
@@ -293,7 +293,7 @@ pub unsafe fn come_down() {
 /// visuals:
 /// Change the displayed characters for the hallucinating player.
 pub unsafe fn visuals(random: &mut Random, jump: &std::sync::atomic::AtomicU8) {
-    if after == 0 || (running != 0 && jump.load(Ordering::Relaxed) != 0) {
+    if DUNGEON.command_state.after.load(Ordering::Relaxed) == 0 || (DUNGEON.command_state.running.load(Ordering::Relaxed) != 0 && jump.load(Ordering::Relaxed) != 0) {
         return;
     }
 
@@ -352,15 +352,15 @@ mod action_disable_tests {
 
     #[test]
     fn stomach_uses_supplied_counter_and_short_circuits_rng_while_disabled() {
-        let mut random = crate::rnd::RNG.lock().unwrap();
+        let mut random = DUNGEON.random.lock().unwrap();
         let original_food = DUNGEON.player.food_left.load(Ordering::Relaxed);
         let original_hunger = DUNGEON.player.hungry_state.load(Ordering::Relaxed);
         let original_flags = DUNGEON.player.flags();
         let original_count = DUNGEON.command_state.count.load(Ordering::Relaxed);
         let original_disabled = DUNGEON.command_state.no_command.load(Ordering::Relaxed);
         unsafe {
-            let original_running = running;
-            let original_to_death = to_death;
+            let original_running = DUNGEON.command_state.running.load(Ordering::Relaxed);
+            let original_to_death = DUNGEON.command_state.to_death.load(Ordering::Relaxed);
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 DUNGEON.command_state.no_command.store(27, Ordering::Relaxed);
                 let supplied = AtomicI32::new(3);
@@ -403,8 +403,8 @@ mod action_disable_tests {
             DUNGEON.player.with_monster_mut(|hero| hero.t_flags = original_flags);
             DUNGEON.command_state.count.store(original_count, Ordering::Relaxed);
             DUNGEON.command_state.no_command.store(original_disabled, Ordering::Relaxed);
-            running = original_running;
-            to_death = original_to_death;
+            DUNGEON.command_state.running.store(original_running, Ordering::Relaxed);
+            DUNGEON.command_state.to_death.store(original_to_death, Ordering::Relaxed);
             drop(random);
             if let Err(error) = result {
                 std::panic::resume_unwind(error);

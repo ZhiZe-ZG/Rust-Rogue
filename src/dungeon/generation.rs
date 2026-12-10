@@ -12,7 +12,7 @@ use crate::draw::winat;
 use crate::entity::monsters::wake_monster;
 use crate::entity::player::MonsterFlags;
 use crate::game;
-use crate::rnd::{Random, RNG};
+use crate::rnd::Random;
 use crate::structure::Room;
 
 use super::Dungeon;
@@ -57,7 +57,7 @@ impl Dungeon {
                         x,
                         random,
                         self,
-                        &raw const crate::game::globals::monsters,
+                        &self.monster_info,
                     );
                 }
             }
@@ -74,12 +74,12 @@ impl Dungeon {
         let rooms = std::array::from_fn(|_| Room::new(IVec2::ZERO, IVec2::ZERO));
         let room_size = IVec2::new(GameConfig::SCREEN_COLS / 3, GameConfig::SCREEN_LINES / 3);
         self.with_level_mut(|current| {
-            let mut random = RNG.lock().unwrap();
+            let mut random = self.random.lock().unwrap();
             let _ = current.rebuild_rooms_and_passages(rooms, room_size, &mut random);
         });
 
         self.bump_no_food();
-        self.populate_level(&mut RNG.lock().unwrap());
+        self.populate_level(&mut self.random.lock().unwrap());
     }
 }
 

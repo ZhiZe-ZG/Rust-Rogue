@@ -694,14 +694,14 @@ pub unsafe fn be_trapped(
     pos: IVec2,
     dungeon: &Dungeon,
     random: &mut Random,
-    running: *mut u8,
+    running: &std::sync::atomic::AtomicU8,
     count: &std::sync::atomic::AtomicI32,
     no_move: &std::sync::atomic::AtomicI32,
     no_command: &std::sync::atomic::AtomicI32,
     group: &std::sync::atomic::AtomicI32,
-    has_hit: *mut u8,
+    has_hit: &std::sync::atomic::AtomicU8,
     weap_info: *const [ObjInfo; 10],
-    to_death: *const u8,
+    to_death: &std::sync::atomic::AtomicU8,
     terse: *const u8,
     max_stats: &std::sync::RwLock<Stats>,
     see_floor: &AtomicU8,
@@ -718,8 +718,8 @@ pub unsafe fn be_trapped(
         return TrapType::Rust;
     }
 
-    *running = false as u8;
-    count.store(0, std::sync::atomic::Ordering::Relaxed);
+    running.store(false as u8, Ordering::Relaxed);
+    count.store(0, Ordering::Relaxed);
     dungeon.with_level_mut(|current| {
         current.reveal_trap(pos.y as usize, pos.x as usize);
     });
@@ -808,7 +808,7 @@ pub unsafe fn be_trapped(
             rust_armor_id(
                 dungeon.player.equipment().armor_id(),
                 dungeon,
-                *to_death,
+                to_death.load(Ordering::Relaxed),
                 *terse,
             );
         }
@@ -841,7 +841,7 @@ pub unsafe fn be_trapped(
 #[inline]
 unsafe fn try_passgo_turn(
     dy: &mut i32, dx: &mut i32, dungeon: &Dungeon,
-    passgo: &std::sync::atomic::AtomicU8, running: *const u8, runch: &crate::command_dispatch::CommandValue<crate::direction::Direction>,
+    passgo: &std::sync::atomic::AtomicU8, running: &std::sync::atomic::AtomicU8, runch: &crate::command_dispatch::CommandValue<crate::direction::Direction>,
     jump: &AtomicU8,
 ) -> bool {
     try_passgo_turn_with_redraw(dy, dx, dungeon, passgo, running, runch, || draw_turnref(jump))
@@ -850,13 +850,13 @@ unsafe fn try_passgo_turn(
 /// Release direction access before redrawing; callbacks may change run state.
 unsafe fn try_passgo_turn_with_redraw(
     dy: &mut i32, dx: &mut i32, dungeon: &Dungeon,
-    passgo: &AtomicU8, running: *const u8,
+    passgo: &AtomicU8, running: &std::sync::atomic::AtomicU8,
     runch: &crate::command_dispatch::CommandValue<crate::direction::Direction>,
     mut redraw: impl FnMut(),
 ) -> bool {
     let current_room = dungeon.player.room();
     if passgo.load(Ordering::Relaxed) == 0
-        || *running == 0
+        || running.load(Ordering::Relaxed) == 0
         || current_room.is_none()
         || !dungeon.with_level(|level| level.room_gone(current_room))
         || player_has(MonsterFlags::BLIND, dungeon)
@@ -913,12 +913,12 @@ unsafe fn try_passgo_turn_with_redraw(
 /// Start the hero running in the chosen direction.
 pub unsafe fn do_run(
     direction: crate::direction::Direction,
-    running: *mut u8,
-    after: *mut u8,
+    running: &std::sync::atomic::AtomicU8,
+    after: &std::sync::atomic::AtomicU8,
     runch: &crate::command_dispatch::CommandValue<crate::direction::Direction>,
 ) {
-    *running = true as u8;
-    *after = false as u8;
+    running.store(true as u8, Ordering::Relaxed);
+    after.store(false as u8, Ordering::Relaxed);
     runch.set(direction);
 }
 
@@ -931,24 +931,24 @@ pub unsafe fn do_move(
     random: &mut Random,
     firstmove: &std::sync::atomic::AtomicU8,
     no_move: &std::sync::atomic::AtomicI32,
-    after: *mut u8,
-    running: *mut u8,
-    to_death: *mut u8,
+    after: &std::sync::atomic::AtomicU8,
+    running: &std::sync::atomic::AtomicU8,
+    to_death: &std::sync::atomic::AtomicU8,
     passgo: &std::sync::atomic::AtomicU8,
     runch: &crate::command_dispatch::CommandValue<crate::direction::Direction>,
     oldpos: &crate::dungeon::LampHistory,
     count: &std::sync::atomic::AtomicI32,
     no_command: &std::sync::atomic::AtomicI32,
     group: &std::sync::atomic::AtomicI32,
-    has_hit: *mut u8,
+    has_hit: &std::sync::atomic::AtomicU8,
     weap_info: *const [ObjInfo; 10],
     terse: *const u8,
     max_stats: &std::sync::RwLock<Stats>,
     quiet: &std::sync::atomic::AtomicI32,
-    kamikaze: *mut u8,
-    vf_hit: *mut i32,
+    kamikaze: &std::sync::atomic::AtomicU8,
+    vf_hit: &std::sync::atomic::AtomicI32,
     fight_flush: &std::sync::atomic::AtomicU8,
-    monsters: *mut [MonsterInfo; 26],
+    monsters: &std::sync::RwLock<[MonsterInfo; 26]>,
     e_levels: *const [i32; 21],
     jump: &AtomicU8,
     see_floor: &AtomicU8,
@@ -973,9 +973,9 @@ pub unsafe fn do_move(
     {
         next_pos = crate::entity::rndmove::rndmove_from(hero, random, dungeon);
         if coord_eq(next_pos, hero) {
-            *after = false as u8;
-            *running = false as u8;
-            *to_death = false as u8;
+            after.store(false as u8, Ordering::Relaxed);
+            running.store(false as u8, Ordering::Relaxed);
+            to_death.store(false as u8, Ordering::Relaxed);
             return None;
         }
     } else {
@@ -994,21 +994,21 @@ pub unsafe fn do_move(
                 next_pos.x = hero.x + current_dx;
                 continue;
             }
-            *running = false as u8;
-            *after = false as u8;
+            running.store(false as u8, Ordering::Relaxed);
+            after.store(false as u8, Ordering::Relaxed);
             return None;
         }
         break;
     }
 
     if diag_ok(hero, next_pos, dungeon) == 0 {
-        *after = false as u8;
-        *running = false as u8;
+        after.store(false as u8, Ordering::Relaxed);
+        running.store(false as u8, Ordering::Relaxed);
         return None;
     }
 
-    if *running != 0 && coord_eq(hero, next_pos) {
-        *running = false as u8;
+    if running.load(Ordering::Relaxed) != 0 && coord_eq(hero, next_pos) {
+        running.store(false as u8, Ordering::Relaxed);
     }
 
     fl = flat_at(next_pos.y, next_pos.x, dungeon);
@@ -1027,11 +1027,11 @@ pub unsafe fn do_move(
     }
     match ch {
         SPACE | H_WALL | V_WALL => {
-            *running = false as u8;
-            *after = false as u8;
+            running.store(false as u8, Ordering::Relaxed);
+            after.store(false as u8, Ordering::Relaxed);
         }
         DOOR => {
-            *running = false as u8;
+            running.store(false as u8, Ordering::Relaxed);
             if (flat_at(hero.y, hero.x, dungeon) as u8 & F_PASS as u8) != 0 {
                 draw_enter_room(next_pos, random);
             }
@@ -1060,7 +1060,7 @@ pub unsafe fn do_move(
         }
         STAIRS => {
             dungeon.set_seen_stairs(true);
-            *running = false as u8;
+            running.store(false as u8, Ordering::Relaxed);
             if is_upper(ch) || dungeon.monster_map.at(next_pos.y as usize, next_pos.x as usize).is_some() {
                 fight(next_pos, dungeon.player.weapon_id(), false as u8, random, dungeon,
                     count, quiet, has_hit, to_death, kamikaze, vf_hit, fight_flush,
@@ -1071,7 +1071,7 @@ pub unsafe fn do_move(
             }
         }
         _ => {
-            *running = false as u8;
+            running.store(false as u8, Ordering::Relaxed);
             if is_upper(ch) || dungeon.monster_map.at(next_pos.y as usize, next_pos.x as usize).is_some() {
                 fight(next_pos, dungeon.player.weapon_id(), false as u8, random, dungeon,
                     count, quiet, has_hit, to_death, kamikaze, vf_hit, fight_flush,
@@ -1110,7 +1110,7 @@ mod tests {
             runch.set(initial);
             let mut dy = initial.delta().y;
             let mut dx = initial.delta().x;
-            let running = 1;
+            let running = AtomicU8::new(1);
             let passgo = AtomicU8::new(1);
             let mut calls = 0;
             unsafe {
@@ -1155,7 +1155,7 @@ mod tests {
             let mut dx = direction.delta().x;
             unsafe {
                 assert!(!try_passgo_turn_with_redraw(&mut dy, &mut dx, &dungeon,
-                    &AtomicU8::new(1), &1, &dungeon.command_state.runch,
+                    &AtomicU8::new(1), &AtomicU8::new(1), &dungeon.command_state.runch,
                     || panic!("ambiguous turn redrew")));
             }
             assert_eq!(dungeon.command_state.runch.get(), direction);
@@ -1215,40 +1215,40 @@ mod tests {
     #[test]
     fn blocked_movement_returns_no_pickup_code() {
         let dungeon = Dungeon::empty();
-        let mut random = crate::rnd::RNG.lock().unwrap();
+        let mut random = crate::dungeon::DUNGEON.random.lock().unwrap();
         let firstmove = &dungeon.command_state.firstmove;
         firstmove.store(1, Ordering::Relaxed);
         let no_move = std::sync::atomic::AtomicI32::new(0);
-        let mut after;
-        let mut running = 0;
-        let mut to_death = 0;
+        let after = AtomicU8::new(0);
+        let running = std::sync::atomic::AtomicU8::new(0);
+        let to_death = std::sync::atomic::AtomicU8::new(0);
         let passgo = AtomicU8::new(0);
         let runch = &dungeon.command_state.runch;
         let oldpos = dungeon.player.pos();
         let no_command = std::sync::atomic::AtomicI32::new(0);
-        let mut has_hit = 0;
-        let mut kamikaze = 0;
-        let mut vf_hit = 0;
+        let has_hit = std::sync::atomic::AtomicU8::new(0);
+        let kamikaze = std::sync::atomic::AtomicU8::new(0);
+        let vf_hit = std::sync::atomic::AtomicI32::new(0);
         let fight_flush = AtomicU8::new(0);
         let terse = 0;
         for initial in [0, 2, 1, -1] {
             no_move.store(initial, Ordering::Relaxed);
             no_command.store(7, Ordering::Relaxed);
             firstmove.store(1, Ordering::Relaxed);
-            after = 1;
+            after.store(1, Ordering::Relaxed);
             unsafe {
                 let result = do_move(-100, -100, &dungeon, &mut random,
-                    firstmove, &no_move, &raw mut after,
-                    &raw mut running, &raw mut to_death, &passgo,
+                    firstmove, &no_move, &after,
+                    &running, &to_death, &passgo,
                     runch, &dungeon.lamp_history, &dungeon.command_state.count,
-                    &no_command, &dungeon.group, &raw mut has_hit,
-                    &raw const crate::game::globals::weap_info, &terse,
+                    &no_command, &dungeon.group, &has_hit,
+                    &{ dungeon.weap_info.read().unwrap().clone() }, &terse,
                     &dungeon.player.max_stats, &dungeon.player.quiet,
-                    &raw mut kamikaze, &raw mut vf_hit, &fight_flush,
-                    &raw mut crate::game::globals::monsters, &crate::game::globals::e_levels, dungeon.jump_atomic(), dungeon.see_floor_atomic(), &dungeon.command_state.door_stop);
+                    &kamikaze, &vf_hit, &fight_flush,
+                    &dungeon.monster_info, &crate::game::globals::e_levels, dungeon.jump_atomic(), dungeon.see_floor_atomic(), &dungeon.command_state.door_stop);
                 assert_eq!(result, None);
             }
-            assert_eq!(after, if initial == 0 { 0 } else { 1 });
+            assert_eq!(after.load(Ordering::Relaxed), if initial == 0 { 0 } else { 1 });
             assert_eq!(no_move.load(Ordering::Relaxed), if initial == 0 { 0 } else { initial - 1 });
             assert_eq!(no_command.load(Ordering::Relaxed), 7);
             assert_eq!(firstmove.load(Ordering::Relaxed), 0);
@@ -1265,10 +1265,10 @@ mod tests {
         no_move.store(10, Ordering::Relaxed);
         no_command.store(20, Ordering::Relaxed);
         let pos = IVec2::new(5, 5);
-        let mut random = crate::rnd::RNG.lock().unwrap();
-        let mut running = 1;
-        let mut has_hit = 0;
-        let to_death = 0;
+        let mut random = crate::dungeon::DUNGEON.random.lock().unwrap();
+        let running = std::sync::atomic::AtomicU8::new(1);
+        let has_hit = std::sync::atomic::AtomicU8::new(0);
+        let to_death = AtomicU8::new(0);
         let terse = 0;
         for (trap, base) in [(TrapType::Bear, 3), (TrapType::Sleep, 5)] {
             dungeon.with_level_mut(|level| level.map.set(pos, crate::tile::Tile::Trap(trap)));
@@ -1279,16 +1279,16 @@ mod tests {
             let expected_next = random.rnd(10000);
             random.set_seed(42);
             unsafe {
-                assert_eq!(be_trapped(pos, &dungeon, &mut random, &mut running,
+                assert_eq!(be_trapped(pos, &dungeon, &mut random, &running,
                     &dungeon.command_state.count, no_move, no_command, &dungeon.group,
-                    &mut has_hit, &raw const crate::game::globals::weap_info,
+                    &has_hit, &{ dungeon.weap_info.read().unwrap().clone() },
                     &to_death, &terse, &dungeon.player.max_stats,
                     dungeon.see_floor_atomic(), dungeon.jump_atomic(),
                     &dungeon.command_state.firstmove, &dungeon.command_state.door_stop,
                     &dungeon.command_state.runch, &dungeon.lamp_history), trap);
             }
             assert_eq!(random.rnd(10000), expected_next);
-            assert_eq!(running, 0);
+            assert_eq!(running.load(Ordering::Relaxed), 0);
             assert_eq!(dungeon.command_state.count.load(Ordering::Relaxed), 0);
             if trap == TrapType::Bear {
                 assert_eq!(no_move.load(Ordering::Relaxed), 10 + expected);
@@ -1356,16 +1356,16 @@ mod tests {
         first.player.with_stats_mut(|stats| stats.strength = 10);
         second.player.with_stats_mut(|stats| stats.strength = 19);
         let maximum = std::sync::RwLock::new(Stats::default());
-        let mut running = 0;
-        let mut after = 1;
+        let running = std::sync::atomic::AtomicU8::new(0);
+        let after = std::sync::atomic::AtomicU8::new(1);
         let direction = &first.command_state.runch;
         direction.set(crate::direction::Direction::West);
         unsafe {
-            do_run(crate::direction::Direction::North, &raw mut running, &raw mut after, direction);
+            do_run(crate::direction::Direction::North, &running, &after, direction);
             chg_str(30, &first, &maximum);
         }
-        assert_eq!(running, 1);
-        assert_eq!(after, 0);
+        assert_eq!(running.load(Ordering::Relaxed), 1);
+        assert_eq!(after.load(Ordering::Relaxed), 0);
         assert_eq!(direction.get(), crate::direction::Direction::North);
         assert_eq!(first.player.stats().strength, 31);
         assert_eq!(maximum.read().unwrap().strength, 31);

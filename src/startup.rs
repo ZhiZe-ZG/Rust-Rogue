@@ -12,14 +12,10 @@ use crate::daemon::{fuse, start_daemon, Daemon};
 use crate::dungeon::DUNGEON;
 use crate::entity::chase::roomin;
 use crate::entity::player::MonsterFlags;
-use crate::game::globals::{
-    after, to_death,
-};
 use crate::init::{init_colors, init_materials, init_names, init_player, init_probs, init_stones};
 use crate::machdep::{init_check, setup, SCOREFILE, SCOREFILE_ENABLED};
 use crate::options::parse_opts;
 use crate::rip::score;
-use crate::rnd::RNG;
 use crate::save::{restore, RestoreError};
 use crate::ui::input::{read_command, readchar, wait_for};
 use crate::ui::output::{self, msg_str, status};
@@ -219,14 +215,13 @@ fn init_seed(seed_arg: Option<i32>, dungeon: &crate::dungeon::Dungeon, random: &
 }
 
 /// Build the object/trap/colour tables and the initial player.
-unsafe fn init_game_tables() {
-    init_probs();
-    init_player();
-    init_names();
-    init_colors();
-    init_stones();
-    init_materials();
-    setup();
+unsafe fn init_game_tables(dungeon: &crate::dungeon::Dungeon) {
+    init_probs(dungeon);
+    init_player(dungeon);
+    init_names(dungeon);
+    init_colors(dungeon);
+    init_stones(dungeon);
+    init_materials(dungeon);
 }
 
 /// Schedule the recurring daemons that drive the running game.
@@ -260,7 +255,7 @@ unsafe fn main_loop_step_impl(playing: &AtomicU8) {
     let hero_pos = DUNGEON.player.pos();
     DUNGEON.lamp_history.set(hero_pos, roomin(hero_pos, &DUNGEON));
     start_daemon(Daemon::UiRender, 0, AFTER);
-    Daemon::UiRender.run(0, &mut RNG.lock().unwrap());
+    Daemon::UiRender.run(0, &mut DUNGEON.random.lock().unwrap());
     run_playing_loop(playing, exit_requested, || {
         do_command(&DUNGEON.command_state, read_command)
     });
@@ -275,6 +270,33 @@ fn run_playing_loop(playing: &AtomicU8, exit: impl Fn() -> bool, mut command: im
 #[cfg(test)]
 mod lifecycle_tests {
     use super::*;
+
+    #[test]
+    fn seeded_initialization_is_independent_of_other_dungeons() {
+        use crate::dungeon::Dungeon;
+        let initialize = |dungeon: &Dungeon, seed| unsafe {
+            init_seed(Some(seed), dungeon, &mut dungeon.random.lock().unwrap());
+            init_game_tables(dungeon);
+            dungeon.new_level();
+        };
+        let first = Dungeon::empty();
+        let second = Dungeon::empty();
+        let control = Dungeon::empty();
+        initialize(&first, 12345);
+        initialize(&second, 54321);
+        initialize(&control, 12345);
+
+        assert_eq!(first.player.pos(), control.player.pos());
+        assert_eq!(first.scroll_names(), control.scroll_names());
+        assert_eq!(first.r_stones(), control.r_stones());
+        assert_eq!(first.player.pack().len(), control.player.pack().len());
+        assert_eq!(first.random.lock().unwrap().rnd(1000), control.random.lock().unwrap().rnd(1000));
+        first.pot_info.write().unwrap()[0].oi_know = true;
+        first.monster_info.write().unwrap()[0].m_stats.level += 1;
+        assert!(!second.pot_info.read().unwrap()[0].oi_know);
+        assert_eq!(second.monster_info.read().unwrap()[0].m_stats.level,
+            control.monster_info.read().unwrap()[0].m_stats.level);
+    }
 
     #[test]
     fn loop_preserves_inactive_state_and_reloads_callback_updates() {
@@ -335,7 +357,7 @@ pub unsafe fn quit(from_command: bool) {
         output::refresh();
         crate::ui::terminal::UI.set_mpos(0);
         DUNGEON.command_state.count.store(0, Ordering::Relaxed);
-        to_death = 0;
+        DUNGEON.command_state.to_death.store(0, Ordering::Relaxed);
     }
 }
 
@@ -351,7 +373,7 @@ pub unsafe fn shell() {
     output::refresh();
     output::flush_now();
     let _ = std::io::stdout().write_all(b"\n");
-    after = 0;
+    DUNGEON.command_state.after.store(0, Ordering::Relaxed);
     let _ = std::io::stdout().flush();
     /*
      * Fork and do a shell
@@ -403,7 +425,7 @@ unsafe fn run_startup(parameter: CommandLineParameter) -> Result<i32, StartupErr
 
     let had_options = parse_rogueopts();
     init_identity(had_options);
-    init_seed(seed_arg, &DUNGEON, &mut RNG.lock().unwrap());
+    init_seed(seed_arg, &DUNGEON, &mut DUNGEON.random.lock().unwrap());
 
     DUNGEON.open_score(std::path::Path::new(SCOREFILE), SCOREFILE_ENABLED);
     drop_privileges()?;
@@ -431,7 +453,8 @@ unsafe fn run_startup(parameter: CommandLineParameter) -> Result<i32, StartupErr
         }
     }
 
-    init_game_tables();
+    init_game_tables(&DUNGEON);
+    setup();
     DUNGEON.new_level();
     start_game_daemons();
     main_loop_step();

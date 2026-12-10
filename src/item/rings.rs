@@ -99,7 +99,7 @@ pub unsafe fn ring_on(
     dungeon: &Dungeon,
     terse: u8,
     mpos: &std::sync::atomic::AtomicI32,
-    after: *mut u8,
+    after: &std::sync::atomic::AtomicU8,
     again: u8,
     l_last_comm: Command,
     l_last_dir: Direction,

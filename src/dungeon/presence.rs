@@ -39,13 +39,13 @@ impl Dungeon {
         use crate::game::globals;
 
         // Keep metadata independent of globals during item/helper reentry.
-        let things = (&*(&raw const globals::things)).clone();
-        let arm_info = (&*(&raw const globals::arm_info)).clone();
-        let pot_info = (&*(&raw const globals::pot_info)).clone();
-        let ring_info = (&*(&raw const globals::ring_info)).clone();
-        let scr_info = (&*(&raw const globals::scr_info)).clone();
-        let weap_info = (&*(&raw const globals::weap_info)).clone();
-        let ws_info = (&*(&raw const globals::ws_info)).clone();
+        let things = self.things.read().unwrap().clone();
+        let arm_info = self.arm_info.read().unwrap().clone();
+        let pot_info = self.pot_info.read().unwrap().clone();
+        let ring_info = self.ring_info.read().unwrap().clone();
+        let scr_info = self.scr_info.read().unwrap().clone();
+        let weap_info = self.weap_info.read().unwrap().clone();
+        let ws_info = self.ws_info.read().unwrap().clone();
         let a_class = globals::a_class;
         let id = new_thing_in(
             self,
@@ -110,7 +110,7 @@ impl Dungeon {
                     pos,
                     random,
                     self,
-                    &raw const globals::monsters,
+                    &self.monster_info,
                 );
                 self.monster_list.with_mut(id, |t| {
                     if let Thing::Monster { data } = t {
@@ -121,14 +121,14 @@ impl Dungeon {
                     id,
                     random,
                     self,
-                    &raw const globals::monsters,
-                    &raw const globals::things,
-                    &raw const globals::arm_info,
-                    &raw const globals::pot_info,
-                    &raw const globals::ring_info,
-                    &raw const globals::scr_info,
-                    &raw const globals::weap_info,
-                    &raw const globals::ws_info,
+                    &self.monster_info,
+                    &{ self.things.read().unwrap().clone() },
+                    &{ self.arm_info.read().unwrap().clone() },
+                    &{ self.pot_info.read().unwrap().clone() },
+                    &{ self.ring_info.read().unwrap().clone() },
+                    &{ self.scr_info.read().unwrap().clone() },
+                    &{ self.weap_info.read().unwrap().clone() },
+                    &{ self.ws_info.read().unwrap().clone() },
                     &globals::a_class,
                     &self.group,
                 );
@@ -184,20 +184,20 @@ impl Dungeon {
                         pos,
                         random,
                         self,
-                        &raw const globals::monsters,
+                        &self.monster_info,
                     );
                     give_pack_id(
                         id,
                         random,
                         self,
-                        &raw const globals::monsters,
-                        &raw const globals::things,
-                        &raw const globals::arm_info,
-                        &raw const globals::pot_info,
-                        &raw const globals::ring_info,
-                        &raw const globals::scr_info,
-                        &raw const globals::weap_info,
-                        &raw const globals::ws_info,
+                        &self.monster_info,
+                        &{ self.things.read().unwrap().clone() },
+                        &{ self.arm_info.read().unwrap().clone() },
+                        &{ self.pot_info.read().unwrap().clone() },
+                        &{ self.ring_info.read().unwrap().clone() },
+                        &{ self.scr_info.read().unwrap().clone() },
+                        &{ self.weap_info.read().unwrap().clone() },
+                        &{ self.ws_info.read().unwrap().clone() },
                         &globals::a_class,
                         &self.group,
                     );

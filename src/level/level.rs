@@ -349,6 +349,11 @@ impl Level {
         room.and_then(|i| self.rooms.get(i)).is_some_and(|r| r.maze)
     }
 
+    /// Resolve a chase target using this level's room data.
+    pub fn room_gold_pos(&self, room: usize) -> Option<IVec2> {
+        self.rooms.get(room).map(|room| room.gold)
+    }
+
     /// The value of the gold stash of `room`.
     #[inline]
     pub fn room_goldval(&self, room: Option<usize>) -> i32 {
@@ -627,7 +632,6 @@ fn build_room_model(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rnd::RNG;
 
     #[test]
     fn resetting_level_advances_generation_revision() {
@@ -648,7 +652,7 @@ mod tests {
 
         // `stamp_door` decides whether the door is secret randomly
         // (depth 1 → always open).
-        level.stamp_door(0, IVec2::new(15, 11), &mut RNG.lock().unwrap());
+        level.stamp_door(0, IVec2::new(15, 11), &mut crate::dungeon::DUNGEON.random.lock().unwrap());
 
         let room = &level.rooms[0];
         assert_eq!(room.entry_points.len(), 1);
@@ -680,7 +684,7 @@ mod tests {
         let rooms = std::array::from_fn(|_| Room::new(IVec2::ZERO, IVec2::ZERO));
         let bsze = IVec2::new(26, 8);
 
-        let generated = level.generate_rooms_and_connections(rooms, bsze, &mut RNG.lock().unwrap());
+        let generated = level.generate_rooms_and_connections(rooms, bsze, &mut crate::dungeon::DUNGEON.random.lock().unwrap());
 
         // Every non-gone room must appear in the map at its position.
         for room in generated.iter().filter(|r| !r.is_gone()) {
@@ -776,7 +780,7 @@ mod tests {
         level.rooms[0] = Room::new(IVec2::new(10, 10), IVec2::new(6, 4));
         level.rooms[1] = Room::new(IVec2::new(18, 10), IVec2::new(6, 4));
 
-        level.conn(0, 1, &mut RNG.lock().unwrap());
+        level.conn(0, 1, &mut crate::dungeon::DUNGEON.random.lock().unwrap());
 
         // Exactly one passage model exists and matches the stamped map: each
         // relative tile appears as `Tile::Passage` (or a `Tile::Door` entry
@@ -805,7 +809,7 @@ mod tests {
         level.rooms[0] = Room::new(IVec2::new(10, 10), IVec2::new(6, 4));
         level.rooms[1] = Room::new(IVec2::new(18, 10), IVec2::new(6, 4));
 
-        let plan = super::plan_corridor(&level.rooms, &level.map, 0, 1, &mut RNG.lock().unwrap());
+        let plan = super::plan_corridor(&level.rooms, &level.map, 0, 1, &mut crate::dungeon::DUNGEON.random.lock().unwrap());
 
         assert_eq!(plan.base_room, 0);
         assert_eq!(plan.partner_room, 1);
@@ -828,12 +832,12 @@ mod tests {
         level.rooms[1] = Room::new(IVec2::new(18, 10), IVec2::new(6, 4));
 
         // Dig the corridor first so the map/flags are populated.
-        level.conn(0, 1, &mut RNG.lock().unwrap());
+        level.conn(0, 1, &mut crate::dungeon::DUNGEON.random.lock().unwrap());
         super::mark_passages(
             &level.map,
             &mut level.flags,
             level.depth,
-            &mut RNG.lock().unwrap(),
+            &mut crate::dungeon::DUNGEON.random.lock().unwrap(),
         );
         super::number_passages(
             &level.map,
@@ -876,7 +880,7 @@ mod tests {
         level.rooms[0] = Room::new(IVec2::new(10, 10), IVec2::new(6, 4));
         level.rooms[1] = Room::new(IVec2::new(18, 10), IVec2::new(6, 4));
 
-        level.conn(0, 1, &mut RNG.lock().unwrap());
+        level.conn(0, 1, &mut crate::dungeon::DUNGEON.random.lock().unwrap());
 
         // A passage was recorded.
         assert_eq!(level.passages.len(), 1);
@@ -935,7 +939,7 @@ mod tests {
             }
         }
         for _ in 0..100 {
-            assert_eq!(level.rnd_room(&mut RNG.lock().unwrap()), 3);
+            assert_eq!(level.rnd_room(&mut crate::dungeon::DUNGEON.random.lock().unwrap()), 3);
         }
     }
 
@@ -945,7 +949,7 @@ mod tests {
         let level = Level::new();
         let room = Room::new(IVec2::new(10, 10), IVec2::new(6, 4));
         for _ in 0..100 {
-            let pos = level.rnd_pos(&room, &mut RNG.lock().unwrap());
+            let pos = level.rnd_pos(&room, &mut crate::dungeon::DUNGEON.random.lock().unwrap());
             assert!(
                 (11..15).contains(&pos.x),
                 "x {0} outside room interior",

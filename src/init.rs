@@ -8,11 +8,9 @@
 //!
 //! See the file LICENSE.TXT for full copyright and licensing information.
 
-use crate::game::globals::{
-    arm_info, pot_info, ring_info, scr_info, things, weap_info, ws_info, ObjInfo,
-};
-use crate::dungeon::DUNGEON;
-use crate::rnd::{Random, RNG};
+use crate::game::globals::{ObjInfo};
+use crate::dungeon::{Dungeon, DUNGEON};
+use crate::rnd::Random;
 use std::sync::atomic::Ordering;
 
 use crate::entity::player::{MonsterFlags, ObjectFlags, Thing, ThingMonster, ThingObject};
@@ -258,83 +256,83 @@ use crate::game::globals::{a_class, terse};
 // ─── Exported functions ───────────────────────────────────────────────────────
 
 /// Roll up the starting player: give food, armor, weapons, and arrows.
-pub unsafe fn init_player() {
-    DUNGEON.player.set_stats(DUNGEON.player.max_stats());
-    DUNGEON.player.food_left.store(HUNGERTIME, Ordering::Relaxed);
+pub unsafe fn init_player(dungeon: &Dungeon) {
+    dungeon.player.set_stats(dungeon.player.max_stats());
+    dungeon.player.food_left.store(HUNGERTIME, Ordering::Relaxed);
 
-    // Item callbacks must not retain borrows of mutable global metadata.
-    let arm_names = (&*(&raw const arm_info)).clone();
-    let pot_names = (&*(&raw const pot_info)).clone();
-    let ring_names = (&*(&raw const ring_info)).clone();
-    let scr_names = (&*(&raw const scr_info)).clone();
-    let weap_names = (&*(&raw const weap_info)).clone();
-    let ws_names = (&*(&raw const ws_info)).clone();
+    // Item callbacks must not retain borrows of mutable metadata.
+    let arm_names = dungeon.arm_info.read().unwrap().clone();
+    let pot_names = dungeon.pot_info.read().unwrap().clone();
+    let ring_names = dungeon.ring_info.read().unwrap().clone();
+    let scr_names = dungeon.scr_info.read().unwrap().clone();
+    let weap_names = dungeon.weap_info.read().unwrap().clone();
+    let ws_names = dungeon.ws_info.read().unwrap().clone();
 
     // Give her some food
-    let food = new_item_id(&DUNGEON.objects);
-    crate::dungeon::DUNGEON.objects.with_object_mut(food, |o| {
+    let food = new_item_id(&dungeon.objects);
+    dungeon.objects.with_object_mut(food, |o| {
         o.o_type = ItemType::Food;
         o.o_count = 1;
     });
-    add_pack_id(Some(food), true, &DUNGEON, &DUNGEON.player.inpack, &DUNGEON.player.pack_used,
+    add_pack_id(Some(food), true, dungeon, &dungeon.player.inpack, &dungeon.player.pack_used,
         terse, true, &arm_names, &pot_names, &ring_names, &scr_names,
         &weap_names, &ws_names);
 
     // A suit of ring-mail armor
-    let armor = new_item_id(&DUNGEON.objects);
-    crate::dungeon::DUNGEON.objects.with_object_mut(armor, |o| {
+    let armor = new_item_id(&dungeon.objects);
+    dungeon.objects.with_object_mut(armor, |o| {
         o.o_type = ItemType::Armor(RING_MAIL);
         o.o_which = RING_MAIL;
         o.o_arm = a_class[RING_MAIL as usize] - 1;
         o.o_flags.insert(ObjectFlags::KNOW);
         o.o_count = 1;
     });
-    DUNGEON.player.set_armor_id(Some(armor));
-    add_pack_id(Some(armor), true, &DUNGEON, &DUNGEON.player.inpack, &DUNGEON.player.pack_used,
+    dungeon.player.set_armor_id(Some(armor));
+    add_pack_id(Some(armor), true, dungeon, &dungeon.player.inpack, &dungeon.player.pack_used,
         terse, true, &arm_names, &pot_names, &ring_names, &scr_names,
         &weap_names, &ws_names);
 
     // A +1 mace
-    let mace_id = new_item_id(&DUNGEON.objects);
-    init_weapon(mace_id, MACE, &mut RNG.lock().unwrap(), &DUNGEON, &DUNGEON.group);
-    crate::dungeon::DUNGEON.objects.with_object_mut(mace_id, |o| {
+    let mace_id = new_item_id(&dungeon.objects);
+    init_weapon(mace_id, MACE, &mut dungeon.random.lock().unwrap(), dungeon, &dungeon.group);
+    dungeon.objects.with_object_mut(mace_id, |o| {
         o.o_hplus = 1;
         o.o_dplus = 1;
         o.o_flags.insert(ObjectFlags::KNOW);
     });
-    add_pack_id(Some(mace_id), true, &DUNGEON, &DUNGEON.player.inpack, &DUNGEON.player.pack_used,
+    add_pack_id(Some(mace_id), true, dungeon, &dungeon.player.inpack, &dungeon.player.pack_used,
         terse, true, &arm_names, &pot_names, &ring_names, &scr_names,
         &weap_names, &ws_names);
-    DUNGEON.player.set_weapon_id(Some(mace_id));
+    dungeon.player.set_weapon_id(Some(mace_id));
 
     // A +1 bow
-    let bow_id = new_item_id(&DUNGEON.objects);
-    init_weapon(bow_id, BOW, &mut RNG.lock().unwrap(), &DUNGEON, &DUNGEON.group);
-    crate::dungeon::DUNGEON.objects.with_object_mut(bow_id, |o| {
+    let bow_id = new_item_id(&dungeon.objects);
+    init_weapon(bow_id, BOW, &mut dungeon.random.lock().unwrap(), dungeon, &dungeon.group);
+    dungeon.objects.with_object_mut(bow_id, |o| {
         o.o_hplus = 1;
         o.o_flags.insert(ObjectFlags::KNOW);
     });
-    add_pack_id(Some(bow_id), true, &DUNGEON, &DUNGEON.player.inpack, &DUNGEON.player.pack_used,
+    add_pack_id(Some(bow_id), true, dungeon, &dungeon.player.inpack, &dungeon.player.pack_used,
         terse, true, &arm_names, &pot_names, &ring_names, &scr_names,
         &weap_names, &ws_names);
 
     // Arrows
-    let arrow_id = new_item_id(&DUNGEON.objects);
-    init_weapon(arrow_id, ARROW, &mut RNG.lock().unwrap(), &DUNGEON, &DUNGEON.group);
-    crate::dungeon::DUNGEON.objects.with_object_mut(arrow_id, |o| {
+    let arrow_id = new_item_id(&dungeon.objects);
+    init_weapon(arrow_id, ARROW, &mut dungeon.random.lock().unwrap(), dungeon, &dungeon.group);
+    dungeon.objects.with_object_mut(arrow_id, |o| {
         o.o_count = {
-            let mut random = RNG.lock().unwrap();
+            let mut random = dungeon.random.lock().unwrap();
             random.rnd(15)
         } + 25;
         o.o_flags.insert(ObjectFlags::KNOW);
     });
-    add_pack_id(Some(arrow_id), true, &DUNGEON, &DUNGEON.player.inpack, &DUNGEON.player.pack_used,
+    add_pack_id(Some(arrow_id), true, dungeon, &dungeon.player.inpack, &dungeon.player.pack_used,
         terse, true, &arm_names, &pot_names, &ring_names, &scr_names,
         &weap_names, &ws_names);
 }
 
 /// Assign a random colour from [`crate::colors::POTION_COLORS`] to each potion.
-pub unsafe fn init_colors() {
+pub unsafe fn init_colors(dungeon: &Dungeon) {
     // Local `used[]` scratch array (mirrors the C-side `static bool used[]`,
     // which was reset at the start of every init routine anyway; the Rust local
     // is zero-initialised for free).
@@ -343,7 +341,7 @@ pub unsafe fn init_colors() {
     for i in 0..MAXPOTIONS {
         let j = loop {
             let j = {
-                let mut random = RNG.lock().unwrap();
+                let mut random = dungeon.random.lock().unwrap();
                 random.rnd(crate::colors::POTION_COLOR_COUNT as i32)
             } as usize;
             if used[j] == 0 {
@@ -353,7 +351,7 @@ pub unsafe fn init_colors() {
         used[j] = 1;
         colors[i] = crate::colors::POTION_COLORS[j];
     }
-    DUNGEON.set_p_colors(colors);
+    dungeon.set_p_colors(colors);
 }
 
 /// Generate random pronounceable names for each scroll.
@@ -361,23 +359,23 @@ pub unsafe fn init_colors() {
 /// Builds each name as an owned Rust [`String`] and stores it in
 /// [`crate::dungeon::Dungeon`], preserving the syllable, word-count, and
 /// `MAXNAME` length limits of the original C routine.
-pub unsafe fn init_names() {
+pub unsafe fn init_names(dungeon: &Dungeon) {
     let names = (0..MAXSCROLLS).map(|_| {
         let mut name = String::new();
         let mut nwords = {
-            let mut random = RNG.lock().unwrap();
+            let mut random = dungeon.random.lock().unwrap();
             random.rnd(3)
         } + 2;
         while nwords > 0 {
             nwords -= 1;
             let mut nsyl = {
-                let mut random = RNG.lock().unwrap();
+                let mut random = dungeon.random.lock().unwrap();
                 random.rnd(3)
             } + 1;
             while nsyl > 0 {
                 nsyl -= 1;
                 let syllable = SYLLS[{
-                    let mut random = RNG.lock().unwrap();
+                    let mut random = dungeon.random.lock().unwrap();
                     random.rnd(SYLLS.len() as i32)
                 } as usize];
                 if name.len() + syllable.len() > MAXNAME {
@@ -391,17 +389,17 @@ pub unsafe fn init_names() {
         name.pop();
         name
     }).collect();
-    crate::dungeon::DUNGEON.set_scroll_names(names);
+    dungeon.set_scroll_names(names);
 }
 
 /// Assign a random stone setting to each ring type.
-pub unsafe fn init_stones() {
+pub unsafe fn init_stones(dungeon: &Dungeon) {
     let mut used = [0u8; NSTONES];
     let mut names = [""; MAXRINGS];
     for i in 0..MAXRINGS {
         let j = loop {
             let j = {
-                let mut random = RNG.lock().unwrap();
+                let mut random = dungeon.random.lock().unwrap();
                 random.rnd(NSTONES as i32)
             } as usize;
             if used[j] == 0 {
@@ -410,13 +408,13 @@ pub unsafe fn init_stones() {
         };
         used[j] = 1;
         names[i] = stones[j].st_name;
-        ring_info[i].oi_worth += stones[j].st_value;
+        dungeon.ring_info.write().unwrap()[i].oi_worth += stones[j].st_value;
     }
-    DUNGEON.set_r_stones(names);
+    dungeon.set_r_stones(names);
 }
 
 /// Assign random wood / metal materials to wands and staves.
-pub unsafe fn init_materials() {
+pub unsafe fn init_materials(dungeon: &Dungeon) {
     let mut used = [0u8; NWOOD];
     let mut metused: [u8; NMETAL] = [0; NMETAL];
     let mut kinds = [""; MAXSTICKS];
@@ -424,12 +422,12 @@ pub unsafe fn init_materials() {
     for i in 0..MAXSTICKS {
         loop {
             if {
-                let mut random = RNG.lock().unwrap();
+                let mut random = dungeon.random.lock().unwrap();
                 random.rnd(2)
             } == 0
             {
                 let j = {
-                    let mut random = RNG.lock().unwrap();
+                    let mut random = dungeon.random.lock().unwrap();
                     random.rnd(NMETAL as i32)
                 } as usize;
                 if metused[j] == 0 {
@@ -440,7 +438,7 @@ pub unsafe fn init_materials() {
                 }
             } else {
                 let j = {
-                    let mut random = RNG.lock().unwrap();
+                    let mut random = dungeon.random.lock().unwrap();
                     random.rnd(NWOOD as i32)
                 } as usize;
                 if used[j] == 0 {
@@ -452,8 +450,8 @@ pub unsafe fn init_materials() {
             }
         }
     }
-    DUNGEON.set_ws_type(kinds);
-    DUNGEON.set_ws_made(materials);
+    dungeon.set_ws_type(kinds);
+    dungeon.set_ws_made(materials);
 }
 
 /// Accumulate cumulative probabilities for one item-info table.
@@ -468,14 +466,14 @@ pub unsafe fn sumprobs(info: &mut [ObjInfo], bound: usize) {
 }
 
 /// Initialize cumulative probabilities for all item types.
-pub unsafe fn init_probs() {
-    sumprobs(&mut things[..], NUMTHINGS);
-    sumprobs(&mut pot_info[..], MAXPOTIONS);
-    sumprobs(&mut scr_info[..], MAXSCROLLS);
-    sumprobs(&mut ring_info[..], MAXRINGS);
-    sumprobs(&mut ws_info[..], MAXSTICKS);
-    sumprobs(&mut weap_info[..], MAXWEAPONS);
-    sumprobs(&mut arm_info[..], MAXARMORS);
+pub unsafe fn init_probs(dungeon: &Dungeon) {
+    sumprobs(&mut dungeon.things.write().unwrap()[..], NUMTHINGS);
+    sumprobs(&mut dungeon.pot_info.write().unwrap()[..], MAXPOTIONS);
+    sumprobs(&mut dungeon.scr_info.write().unwrap()[..], MAXSCROLLS);
+    sumprobs(&mut dungeon.ring_info.write().unwrap()[..], MAXRINGS);
+    sumprobs(&mut dungeon.ws_info.write().unwrap()[..], MAXSTICKS);
+    sumprobs(&mut dungeon.weap_info.write().unwrap()[..], MAXWEAPONS);
+    sumprobs(&mut dungeon.arm_info.write().unwrap()[..], MAXARMORS);
 }
 
 /// Return a random colour if the player is hallucinating, otherwise

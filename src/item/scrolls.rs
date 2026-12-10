@@ -134,11 +134,11 @@ pub(crate) unsafe fn read_scroll(
     random: &mut Random,
     dungeon: &Dungeon,
     ui: &UiState,
-    scr_info: *mut [ObjInfo],
+    scr_info: &std::sync::RwLock<[ObjInfo; 18]>,
     weap_info: &[ObjInfo],
     no_command: &std::sync::atomic::AtomicI32,
     terse: u8,
-    after: *mut u8,
+    after: &std::sync::atomic::AtomicU8,
     again: u8,
     inpack: &std::sync::atomic::AtomicI32,
     l_last_comm: Command,
@@ -155,13 +155,13 @@ pub(crate) unsafe fn read_scroll(
     pot_info: &[ObjInfo],
     ring_info: &[ObjInfo],
     ws_info: &[ObjInfo],
-    monsters: *const [MonsterInfo; 26],
+    monsters: &std::sync::RwLock<[MonsterInfo; 26]>,
     door_stop: &AtomicU8,
     runch: &CommandValue<Direction>,
     no_move: &std::sync::atomic::AtomicI32,
 ) {
     // Do not hold a shared borrow of the mutable scroll table across input.
-    let scr_names = (&*scr_info).to_vec();
+    let scr_names = scr_info.read().unwrap().to_vec();
     let Some(obj) = get_item_id("read", ItemFilter::Category(ItemType::SCROLL), dungeon, after, again, l_last_comm, l_last_dir, l_last_pick, last_comm, last_dir, last_pick, mpos, msg_esc, terse, inv_describe, arm_info, pot_info, ring_info, &scr_names, weap_info, ws_info).selected() else {
         return;
     };
@@ -251,13 +251,13 @@ pub(crate) unsafe fn read_scroll(
                     addmsg_str("s");
                 }
                 endmsg();
-                (&mut *scr_info)[ScrollType::Hold.index()].oi_know = true;
+                scr_info.write().unwrap()[ScrollType::Hold.index()].oi_know = true;
             } else {
                 msg_str("you feel a strange sense of loss");
             }
         }
         ScrollType::Sleep => {
-            (&mut *scr_info)[ScrollType::Sleep.index()].oi_know = true;
+            scr_info.write().unwrap()[ScrollType::Sleep.index()].oi_know = true;
             crate::command_dispatch::add_disabled_turns(no_command, random.rnd(SLEEPTIME) + 4);
             dungeon.player.remove_flag(MonsterFlags::RUN);
             msg_str("you fall asleep");
@@ -322,15 +322,13 @@ pub(crate) unsafe fn read_scroll(
                 ItemFilter::Category(ItemType::ARMOR),
                 ItemFilter::RingOrStick,
             ];
-            (&mut *scr_info)[o_which as usize].oi_know = true;
-            msg_str(&format!(
-                "this scroll is an {} scroll",
-                (&*scr_info)[o_which as usize].oi_name
-            ));
+            scr_info.write().unwrap()[o_which as usize].oi_know = true;
+            let name = scr_info.read().unwrap()[o_which as usize].oi_name;
+            msg_str(&format!("this scroll is an {name} scroll"));
             whatis(true as u8, id_filter[o_which as usize]);
         }
         ScrollType::Map => {
-            (&mut *scr_info)[ScrollType::Map.index()].oi_know = true;
+            scr_info.write().unwrap()[ScrollType::Map.index()].oi_know = true;
             msg_str("oh, now this scroll has a map on it");
 
             for y in 1..(GameConfig::SCREEN_LINES - 1) {
@@ -371,7 +369,7 @@ pub(crate) unsafe fn read_scroll(
                 }
             }
             if found != 0 {
-                (&mut *scr_info)[ScrollType::FindFood.index()].oi_know = true;
+                scr_info.write().unwrap()[ScrollType::FindFood.index()].oi_know = true;
                 show_win("Your nose tingles and you smell food.--More--");
             } else {
                 msg_str("your nose tingles");
@@ -381,7 +379,7 @@ pub(crate) unsafe fn read_scroll(
             let cur_room = proom(dungeon);
             teleport(random, dungeon.see_floor_atomic(), dungeon.jump_atomic(), &dungeon.command_state.firstmove, door_stop, runch, &dungeon.lamp_history, no_move);
             if cur_room != proom(dungeon) {
-                (&mut *scr_info)[ScrollType::Teleport.index()].oi_know = true;
+                scr_info.write().unwrap()[ScrollType::Teleport.index()].oi_know = true;
             }
         }
         ScrollType::Enchant => {
@@ -448,14 +446,16 @@ pub(crate) unsafe fn read_scroll(
     look(true as u8, random, dungeon.see_floor_atomic(), dungeon.jump_atomic(), &dungeon.command_state.firstmove, door_stop, runch, &dungeon.lamp_history);
     // The naming prompt may reenter the table. Give it a local value and
     // preserve any knowledge or guess installed during that prompt.
-    let mut info = (&*scr_info)[o_which as usize].clone();
+    let mut info = scr_info.read().unwrap()[o_which as usize].clone();
     call_it(&mut info);
-    let current = &mut (&mut *scr_info)[o_which as usize];
+    let mut table = scr_info.write().unwrap();
+    let current = &mut table[o_which as usize];
     if current.oi_know {
         current.oi_guess = None;
     } else if current.oi_guess.is_none() {
         current.oi_guess = info.oi_guess;
     }
+    drop(table);
     if discardit {
         let _ = dungeon.objects.remove(obj);
     }

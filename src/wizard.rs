@@ -1,14 +1,14 @@
 //! Wizard (debug) mode commands.
 //!
 //! Ported from `src/c/wizard.c` to Rust.
-use crate::rnd::{Random, RNG};
-use std::sync::atomic::{AtomicI32, Ordering};
+use crate::rnd::Random;
+use std::sync::atomic::Ordering;
 
 use crate::config::GameConfig;
 use crate::draw::{self, enter_room, leave_room, look};
 use crate::entity::chase::roomin;
 use crate::entity::player::{MonsterFlags, ObjectFlags, Thing};
-use crate::game::globals::{arm_info, monsters, pot_info, ring_info, scr_info, weap_info, ws_info, ObjInfo};
+use crate::game::globals::{ObjInfo};
 use crate::item::arena::{new_item_id, ThingId};
 use crate::item::item_type::{ItemFilter, ItemType};
 use crate::item::pack::{add_pack_id, floor_at, get_item_id};
@@ -26,14 +26,12 @@ const GOLD: i32 = b'*' as i32;
 
 const F_REAL: u8 = 0x10u8 as u8;
 
-static WIZARD: AtomicI32 = AtomicI32::new(0);
-
 pub fn wizard_mode() -> i32 {
-    WIZARD.load(Ordering::Relaxed)
+    DUNGEON.wizard_mode()
 }
 
 pub fn set_wizard_mode(value: i32) {
-    WIZARD.store(value, Ordering::Relaxed);
+    DUNGEON.set_wizard_mode(value);
 }
 
 pub fn is_wizard() -> bool {
@@ -80,7 +78,7 @@ fn master_enabled() -> bool {
 }
 
 use crate::game::globals::{
-    a_class, after, running, terse, vf_hit,
+    a_class, terse,
 };
 
 pub unsafe fn whatis(insist: u8, filter: ItemFilter) {
@@ -92,13 +90,13 @@ pub unsafe fn whatis(insist: u8, filter: ItemFilter) {
 
     let mut obj: Option<ThingId> = None;
     loop {
-        let arm_names = (&*(&raw const arm_info)).clone();
-        let pot_names = (&*(&raw const pot_info)).clone();
-        let ring_names = (&*(&raw const ring_info)).clone();
-        let scr_names = (&*(&raw const scr_info)).clone();
-        let weap_names = (&*(&raw const weap_info)).clone();
-        let ws_names = (&*(&raw const ws_info)).clone();
-        let selection = get_item_id("identify", filter, &DUNGEON, &raw mut after,
+        let arm_names = DUNGEON.arm_info.read().unwrap().clone();
+        let pot_names = DUNGEON.pot_info.read().unwrap().clone();
+        let ring_names = DUNGEON.ring_info.read().unwrap().clone();
+        let scr_names = DUNGEON.scr_info.read().unwrap().clone();
+        let weap_names = DUNGEON.weap_info.read().unwrap().clone();
+        let ws_names = DUNGEON.ws_info.read().unwrap().clone();
+        let selection = get_item_id("identify", filter, &DUNGEON, &DUNGEON.command_state.after,
             DUNGEON.command_state.again.load(Ordering::Relaxed), DUNGEON.command_state.l_last_comm.get(), DUNGEON.command_state.l_last_dir.get(), DUNGEON.command_state.l_last_pick.get(), &DUNGEON.command_state.last_comm,
             &DUNGEON.command_state.last_dir, &DUNGEON.command_state.last_pick, &crate::ui::terminal::UI.mpos,
             &crate::ui::terminal::UI.msg_esc, terse, true,
@@ -131,23 +129,23 @@ pub unsafe fn whatis(insist: u8, filter: ItemFilter) {
         .with_object(obj, |o| o.o_type)
         .unwrap_or(ItemType::None);
     match otype {
-        ItemType::Scroll(_) => set_know_id(obj, &mut scr_info[..]),
-        ItemType::Potion(_) => set_know_id(obj, &mut pot_info[..]),
-        ItemType::Stick(_) => set_know_id(obj, &mut ws_info[..]),
+        ItemType::Scroll(_) => set_know_id(obj, &mut DUNGEON.scr_info.write().unwrap()[..]),
+        ItemType::Potion(_) => set_know_id(obj, &mut DUNGEON.pot_info.write().unwrap()[..]),
+        ItemType::Stick(_) => set_know_id(obj, &mut DUNGEON.ws_info.write().unwrap()[..]),
         ItemType::Weapon(_) | ItemType::Armor(_) => {
             DUNGEON.objects.with_object_mut(obj, |o| o.o_flags.insert(ObjectFlags::KNOW));
         }
-        ItemType::Ring(_) => set_know_id(obj, &mut ring_info[..]),
+        ItemType::Ring(_) => set_know_id(obj, &mut DUNGEON.ring_info.write().unwrap()[..]),
         _ => {}
     }
 
     // Refresh snapshots after identification changes the live tables.
-    let arm_names = (&*(&raw const arm_info)).clone();
-    let pot_names = (&*(&raw const pot_info)).clone();
-    let ring_names = (&*(&raw const ring_info)).clone();
-    let scr_names = (&*(&raw const scr_info)).clone();
-    let weap_names = (&*(&raw const weap_info)).clone();
-    let ws_names = (&*(&raw const ws_info)).clone();
+    let arm_names = DUNGEON.arm_info.read().unwrap().clone();
+    let pot_names = DUNGEON.pot_info.read().unwrap().clone();
+    let ring_names = DUNGEON.ring_info.read().unwrap().clone();
+    let scr_names = DUNGEON.scr_info.read().unwrap().clone();
+    let weap_names = DUNGEON.weap_info.read().unwrap().clone();
+    let ws_names = DUNGEON.ws_info.read().unwrap().clone();
     msg_str(&inv_name_id(obj, false, &DUNGEON, true, &arm_names,
         &pot_names, &ring_names, &scr_names, &weap_names, &ws_names));
 }
@@ -217,11 +215,11 @@ pub unsafe fn create_obj() {
             }
             if matches!(otype, ItemType::Weapon(_)) {
                 let w = DUNGEON.objects.with_object(obj, |o| o.o_which).unwrap_or(0);
-                init_weapon(obj, w, &mut RNG.lock().unwrap(), &DUNGEON, &DUNGEON.group);
+                init_weapon(obj, w, &mut DUNGEON.random.lock().unwrap(), &DUNGEON, &DUNGEON.group);
                 if bless == ('-' as u8) {
                     DUNGEON.objects.with_object_mut(obj, |o| {
                         o.o_hplus -= {
-                            let mut random = RNG.lock().unwrap();
+                            let mut random = DUNGEON.random.lock().unwrap();
                             random.rnd(3)
                         } + 1
                     });
@@ -229,7 +227,7 @@ pub unsafe fn create_obj() {
                 if bless == ('+' as u8) {
                     DUNGEON.objects.with_object_mut(obj, |o| {
                         o.o_hplus += {
-                            let mut random = RNG.lock().unwrap();
+                            let mut random = DUNGEON.random.lock().unwrap();
                             random.rnd(3)
                         } + 1
                     });
@@ -240,7 +238,7 @@ pub unsafe fn create_obj() {
                 if bless == ('-' as u8) {
                     DUNGEON.objects.with_object_mut(obj, |o| {
                         o.o_arm += {
-                            let mut random = RNG.lock().unwrap();
+                            let mut random = DUNGEON.random.lock().unwrap();
                             random.rnd(3)
                         } + 1
                     });
@@ -248,7 +246,7 @@ pub unsafe fn create_obj() {
                 if bless == ('+' as u8) {
                     DUNGEON.objects.with_object_mut(obj, |o| {
                         o.o_arm -= {
-                            let mut random = RNG.lock().unwrap();
+                            let mut random = DUNGEON.random.lock().unwrap();
                             random.rnd(3)
                         } + 1
                     });
@@ -269,7 +267,7 @@ pub unsafe fn create_obj() {
                         -1
                     } else {
                         ({
-                            let mut random = RNG.lock().unwrap();
+                            let mut random = DUNGEON.random.lock().unwrap();
                             random.rnd(2)
                         } + 1)
                     };
@@ -281,7 +279,7 @@ pub unsafe fn create_obj() {
             }
         }
         ItemType::Stick(_) => {
-            fix_stick_id(obj, &mut RNG.lock().unwrap(), &DUNGEON);
+            fix_stick_id(obj, &mut DUNGEON.random.lock().unwrap(), &DUNGEON);
         }
         ItemType::Gold => {
             msg_str("how much?");
@@ -290,12 +288,12 @@ pub unsafe fn create_obj() {
         _ => {}
     }
 
-    let arm_names = (&*(&raw const arm_info)).clone();
-    let pot_names = (&*(&raw const pot_info)).clone();
-    let ring_names = (&*(&raw const ring_info)).clone();
-    let scr_names = (&*(&raw const scr_info)).clone();
-    let weap_names = (&*(&raw const weap_info)).clone();
-    let ws_names = (&*(&raw const ws_info)).clone();
+    let arm_names = DUNGEON.arm_info.read().unwrap().clone();
+    let pot_names = DUNGEON.pot_info.read().unwrap().clone();
+    let ring_names = DUNGEON.ring_info.read().unwrap().clone();
+    let scr_names = DUNGEON.scr_info.read().unwrap().clone();
+    let weap_names = DUNGEON.weap_info.read().unwrap().clone();
+    let ws_names = DUNGEON.ws_info.read().unwrap().clone();
     add_pack_id(Some(obj), false, &DUNGEON, &DUNGEON.player.inpack, &DUNGEON.player.pack_used,
         terse, true, &arm_names, &pot_names, &ring_names, &scr_names,
         &weap_names, &ws_names);
@@ -319,14 +317,15 @@ pub unsafe fn teleport(random: &mut Random, see_floor: &std::sync::atomic::Atomi
 
     if DUNGEON.player.has_flag(MonsterFlags::HELD) {
         DUNGEON.player.remove_flag(MonsterFlags::HELD);
-        vf_hit = 0;
+        DUNGEON.command_state.vf_hit.store(0, Ordering::Relaxed);
         let dmg = b"000x0\0";
-        let damage = &mut monsters[(b'F' - b'A') as usize].m_stats.damage;
+        let mut table = DUNGEON.monster_info.write().unwrap();
+        let damage = &mut table[(b'F' - b'A') as usize].m_stats.damage;
         damage[..dmg.len()].copy_from_slice(dmg);
     }
     no_move.store(0, Ordering::Relaxed);
     DUNGEON.command_state.count.store(0, Ordering::Relaxed);
-    running = false as u8;
+    DUNGEON.command_state.running.store(false as u8, Ordering::Relaxed);
     flush_type();
 }
 

@@ -8,7 +8,7 @@
 //! The engine's live state is still held in process-wide safe owners
 //! (`DUNGEON.player`, `Dungeon::monster_list`,
 //! `Dungeon::monster_map`, [`crate::dungeon::DUNGEON`], the item
-//! arena and the many `static mut` globals). This module only *snapshots* that
+//! arena and command state). This module snapshots that
 //! state into plain value types, and rebuilds it on restore. Pointers between
 //! things (intrusive list links, chase targets, equipment slots) are encoded as
 //! indices/ids so the on-disk form contains no addresses.
@@ -25,7 +25,8 @@ use std::sync::atomic::Ordering;
 use crate::daemon::CDelayedAction;
 use crate::entity::monsters::MonsterType;
 use crate::entity::player::{MonsterFlags, Stats, Thing, ThingObject};
-use crate::dungeon::DUNGEON;
+use crate::dungeon::{Dungeon, DUNGEON};
+use crate::ui::terminal::{UiState, UI};
 use crate::game::MonsterId;
 use crate::item::arena::ThingId;
 use crate::level::{LevelFlags, PassageLinks, RoomGraph};
@@ -96,7 +97,7 @@ pub struct LevelSnapshot {
     pub items: Vec<ThingObject>,
     /// Per-cell monster occupancy as `(y, x, monster_index)`.
     pub monster_cells: Vec<(usize, usize, usize)>,
-    /// The stable per-room gold positions ([`crate::game::ROOM_GOLD`]).
+    /// Legacy per-room gold coordinates, retained for save compatibility.
     pub room_gold: Vec<IVec2>,
 }
 
@@ -248,12 +249,20 @@ fn default_lastscore() -> i32 {
 
 // ─── Pointer-free helpers ────────────────────────────────────────────────────
 
+fn level_item_ids(dungeon: &Dungeon) -> Vec<ThingId> {
+    dungeon.with_level(|level| {
+        level.items.iter().copied()
+            .filter(|&id| dungeon.objects.contains(id))
+            .collect()
+    })
+}
+
 /// Collect the objects behind a list of pack handles into `Vec<ThingObject>`,
 /// head first.
-fn collect_objects(ids: &[ThingId]) -> Vec<ThingObject> {
+fn collect_objects(dungeon: &Dungeon, ids: &[ThingId]) -> Vec<ThingObject> {
     ids.iter()
         .filter_map(|&id| {
-            DUNGEON.objects
+            dungeon.objects
                 .with(id, |t| match t {
                     Thing::Object { data, .. } => Some(data.clone()),
                     Thing::Monster { .. } => None,
@@ -264,12 +273,12 @@ fn collect_objects(ids: &[ThingId]) -> Vec<ThingObject> {
 }
 
 /// Allocate objects for `items` (head = index 0) and return their handles.
-fn build_object_list(items: &[ThingObject]) -> Vec<ThingId> {
+fn build_object_list(dungeon: &Dungeon, items: &[ThingObject]) -> Vec<ThingId> {
     items
         .iter()
         .map(|data| {
-            let id = DUNGEON.objects.new_item_id();
-            let _ = DUNGEON.objects.with_mut(id, |t| {
+            let id = dungeon.objects.new_item_id();
+            let _ = dungeon.objects.with_mut(id, |t| {
                 if let Thing::Object { data: slot, .. } = t {
                     *slot = data.clone();
                 }
@@ -290,6 +299,7 @@ fn list_index_of_id(pack: &[ThingId], target: Option<ThingId>) -> Option<usize> 
 /// the index-based, address-free form. `level_items` is the live floor-item
 /// handle list, head first (used to resolve object chase targets).
 fn snapshot_actor(
+    dungeon: &Dungeon,
     pos: IVec2,
     turn: bool,
     typ: Option<MonsterType>,
@@ -307,7 +317,7 @@ fn snapshot_actor(
         crate::entity::player::DestRef::None => DestRef::None,
         crate::entity::player::DestRef::Hero => DestRef::Hero,
         crate::entity::player::DestRef::Monster(id) => {
-            DestRef::Monster(DUNGEON.monster_list.position(id).unwrap_or(usize::MAX))
+            DestRef::Monster(dungeon.monster_list.position(id).unwrap_or(usize::MAX))
         }
         crate::entity::player::DestRef::Object(id) => DestRef::Object(
             level_items
@@ -328,16 +338,17 @@ fn snapshot_actor(
         t_flags: flags,
         t_stats: stats,
         t_room: room,
-        t_pack: collect_objects(pack),
+        t_pack: collect_objects(dungeon, pack),
         t_reserved: reserved,
     }
 }
 
 /// Snapshot a live monster `id` into a pointer-free [`MonsterSnapshot`].
-fn snapshot_monster(id: MonsterId, level_items: &[ThingId]) -> Option<MonsterSnapshot> {
-    DUNGEON.monster_list
+fn snapshot_monster(dungeon: &Dungeon, id: MonsterId, level_items: &[ThingId]) -> Option<MonsterSnapshot> {
+    dungeon.monster_list
         .with(id, |t| match t {
             Thing::Monster { data } => Some(snapshot_actor(
+                dungeon,
                 data.t_pos,
                 data.t_turn,
                 data.t_type,
@@ -358,16 +369,17 @@ fn snapshot_monster(id: MonsterId, level_items: &[ThingId]) -> Option<MonsterSna
 
 // ─── Save ────────────────────────────────────────────────────────────────────
 
-/// Builds the full [`GameSnapshot`] from the live process-wide state.
-unsafe fn build_snapshot() -> GameSnapshot {
+/// Builds the full [`GameSnapshot`] from the supplied dungeon and UI.
+fn build_snapshot(dungeon: &Dungeon, ui: &UiState) -> GameSnapshot {
     use crate::game::globals::*;
 
     // Player actor snapshot (without its pack, which is captured separately).
-    let hero_pack = DUNGEON.player.pack();
-    let level_items = crate::game::item_ids();
+    let hero_pack = dungeon.player.pack();
+    let level_items = level_item_ids(dungeon);
 
-    let mut player = DUNGEON.player.with_monster(|data| {
+    let mut player = dungeon.player.with_monster(|data| {
         snapshot_actor(
+            dungeon,
             data.t_pos,
             data.t_turn,
             data.t_type,
@@ -384,30 +396,30 @@ unsafe fn build_snapshot() -> GameSnapshot {
     });
     player.t_pack = Vec::new();
 
-    let monster_snaps: Vec<MonsterSnapshot> = DUNGEON.monster_list
+    let monster_snaps: Vec<MonsterSnapshot> = dungeon.monster_list
         .ids()
         .into_iter()
-        .filter_map(|id| snapshot_monster(id, &level_items))
+        .filter_map(|id| snapshot_monster(dungeon, id, &level_items))
         .collect();
 
-    let player_pack = collect_objects(&hero_pack);
-    let eq = DUNGEON.player.equipment();
+    let player_pack = collect_objects(dungeon, &hero_pack);
+    let eq = dungeon.player.equipment();
     let equipment = EquipmentSnapshot {
         armor: list_index_of_id(&hero_pack, eq.armor_id()),
         left_ring: list_index_of_id(&hero_pack, eq.left_ring_id()),
         right_ring: list_index_of_id(&hero_pack, eq.right_ring_id()),
         weapon: list_index_of_id(&hero_pack, eq.weapon_id()),
-        last_pick: list_index_of_id(&hero_pack, DUNGEON.command_state.last_pick.get()),
-        l_last_pick: list_index_of_id(&hero_pack, DUNGEON.command_state.l_last_pick.get()),
+        last_pick: list_index_of_id(&hero_pack, dungeon.command_state.last_pick.get()),
+        l_last_pick: list_index_of_id(&hero_pack, dungeon.command_state.l_last_pick.get()),
     };
 
     // Level snapshot.
-    let level = crate::game::with_current_level(|lvl| {
+    let level = dungeon.with_level(|lvl| {
         let mut monster_cells = Vec::new();
         for y in 0..crate::config::GameConfig::LEVEL_HEIGHT {
             for x in 0..crate::config::GameConfig::LEVEL_WIDTH {
-                if let Some(id) = DUNGEON.monster_map.at(y, x) {
-                    if let Some(pos) = DUNGEON.monster_list.position(id) {
+                if let Some(id) = dungeon.monster_map.at(y, x) {
+                    if let Some(pos) = dungeon.monster_list.position(id) {
                         monster_cells.push((y, x, pos));
                     }
                 }
@@ -426,7 +438,7 @@ unsafe fn build_snapshot() -> GameSnapshot {
             items: level_items
                 .iter()
                 .filter_map(|&id| {
-                    DUNGEON.objects
+                    dungeon.objects
                         .with(id, |t| match t {
                             Thing::Object { data, .. } => Some(data.clone()),
                             Thing::Monster { .. } => None,
@@ -435,13 +447,13 @@ unsafe fn build_snapshot() -> GameSnapshot {
                 })
                 .collect(),
             monster_cells,
-            room_gold: crate::game::ROOM_GOLD.to_vec(),
+            room_gold: lvl.rooms.iter().map(|room| room.gold).collect(),
         }
     });
 
     // Monster table stats (mutated in place by combat/wizard code).
     let mut monster_stats = Vec::new();
-    for m in crate::game::globals::monsters.iter() {
+    for m in dungeon.monster_info.read().unwrap().iter() {
         monster_stats.push(m.m_stats);
     }
 
@@ -455,95 +467,95 @@ unsafe fn build_snapshot() -> GameSnapshot {
             .collect()
     };
 
-    let daemons: Vec<CDelayedAction> = DUNGEON.scheduler.snapshot().to_vec();
-    let (oldpos, oldrp) = DUNGEON.lamp_history.get();
+    let daemons: Vec<CDelayedAction> = dungeon.scheduler.snapshot().to_vec();
+    let (oldpos, oldrp) = dungeon.lamp_history.get();
 
     GameSnapshot {
-        after: after != 0,
-        again: DUNGEON.command_state.again.load(Ordering::Relaxed) != 0,
-        seenstairs: DUNGEON.seen_stairs(),
-        amulet: DUNGEON.has_amulet(),
-        door_stop: DUNGEON.command_state.door_stop.load(Ordering::Relaxed) != 0,
-        fight_flush: DUNGEON.fight_flush(),
-        firstmove: DUNGEON.command_state.firstmove.load(Ordering::Relaxed) != 0,
+        after: dungeon.command_state.after.load(Ordering::Relaxed) != 0,
+        again: dungeon.command_state.again.load(Ordering::Relaxed) != 0,
+        seenstairs: dungeon.seen_stairs(),
+        amulet: dungeon.has_amulet(),
+        door_stop: dungeon.command_state.door_stop.load(Ordering::Relaxed) != 0,
+        fight_flush: dungeon.fight_flush(),
+        firstmove: dungeon.command_state.firstmove.load(Ordering::Relaxed) != 0,
         got_ltc: false,
-        has_hit: has_hit != 0,
+        has_hit: dungeon.command_state.has_hit.load(Ordering::Relaxed) != 0,
         in_shell: false,
         inv_describe: true,
-        jump: DUNGEON.jump(),
-        kamikaze: kamikaze != 0,
-        lower_msg: crate::ui::terminal::UI.lower_msg_enabled(),
-        move_on: DUNGEON.command_state.move_on.get(),
-        msg_esc: crate::ui::terminal::UI.msg_esc_enabled(),
-        passgo: DUNGEON.passgo(),
-        playing: DUNGEON.playing(),
+        jump: dungeon.jump(),
+        kamikaze: dungeon.command_state.kamikaze.load(Ordering::Relaxed) != 0,
+        lower_msg: ui.lower_msg_enabled(),
+        move_on: dungeon.command_state.move_on.get(),
+        msg_esc: ui.msg_esc_enabled(),
+        passgo: dungeon.passgo(),
+        playing: dungeon.playing(),
         q_comm: false,
-        running: running != 0,
-        save_msg: crate::ui::terminal::UI.save_msg_enabled(),
-        see_floor: DUNGEON.see_floor(),
-        stat_msg: crate::ui::terminal::UI.stat_msg_enabled(),
+        running: dungeon.command_state.running.load(Ordering::Relaxed) != 0,
+        save_msg: ui.save_msg_enabled(),
+        see_floor: dungeon.see_floor(),
+        stat_msg: ui.stat_msg_enabled(),
         terse: terse != 0,
-        to_death: to_death != 0,
-        tombstone: DUNGEON.tombstone(),
-        wizard: crate::wizard::wizard_mode(),
-        pack_used: *DUNGEON.player.pack_used.lock().unwrap_or_else(|poison| poison.into_inner()),
+        to_death: dungeon.command_state.to_death.load(Ordering::Relaxed) != 0,
+        tombstone: dungeon.tombstone(),
+        wizard: dungeon.wizard_mode(),
+        pack_used: *dungeon.player.pack_used.lock().unwrap_or_else(|poison| poison.into_inner()),
         dir_ch: Direction::None,
-        runch: DUNGEON.command_state.runch.get(),
+        runch: dungeon.command_state.runch.get(),
         take: 0,
 
-        file_name: DUNGEON.file_name(),
-        huh: crate::ui::terminal::UI.huh_string(),
-        prbuf: crate::ui::terminal::UI.prbuf(),
-        release: DUNGEON.release(),
-        whoami: DUNGEON.whoami(),
-        fruit: DUNGEON.fruit(),
-        home: DUNGEON.home(),
-        scroll_names: DUNGEON.scroll_names(),
+        file_name: dungeon.file_name(),
+        huh: ui.huh_string(),
+        prbuf: ui.prbuf(),
+        release: dungeon.release(),
+        whoami: dungeon.whoami(),
+        fruit: dungeon.fruit(),
+        home: dungeon.home(),
+        scroll_names: dungeon.scroll_names(),
         inv_t_names: crate::game::globals::inv_t_names(),
         trap_names: crate::game::globals::trap_names(),
-        p_colors: DUNGEON.p_colors().iter().map(|c| (*c).to_string()).collect(),
-        r_stones: DUNGEON.r_stones().iter().map(|c| (*c).to_string()).collect(),
-        ws_type: DUNGEON.ws_type().iter().map(|c| (*c).to_string()).collect(),
-        ws_made: DUNGEON.ws_made().iter().map(|c| (*c).to_string()).collect(),
+        p_colors: dungeon.p_colors().iter().map(|c| (*c).to_string()).collect(),
+        r_stones: dungeon.r_stones().iter().map(|c| (*c).to_string()).collect(),
+        ws_type: dungeon.ws_type().iter().map(|c| (*c).to_string()).collect(),
+        ws_made: dungeon.ws_made().iter().map(|c| (*c).to_string()).collect(),
 
         orig_dsusp: 0,
-        l_last_comm: DUNGEON.command_state.l_last_comm.get(),
-        l_last_dir: DUNGEON.command_state.l_last_dir.get(),
-        last_comm: DUNGEON.command_state.last_comm.get(),
-        last_dir: DUNGEON.command_state.last_dir.get(),
+        l_last_comm: dungeon.command_state.l_last_comm.get(),
+        l_last_dir: dungeon.command_state.l_last_dir.get(),
+        last_comm: dungeon.command_state.last_comm.get(),
+        last_dir: dungeon.command_state.last_dir.get(),
         n_objs: 0,
-        ntraps: DUNGEON.ntraps(),
-        hungry_state: DUNGEON.player.hungry_state.load(std::sync::atomic::Ordering::Relaxed),
-        inpack: DUNGEON.player.inpack.load(std::sync::atomic::Ordering::Relaxed),
-        inv_type: DUNGEON.inventory_display_index(),
+        ntraps: dungeon.ntraps(),
+        hungry_state: dungeon.player.hungry_state.load(Ordering::Relaxed),
+        inpack: dungeon.player.inpack.load(Ordering::Relaxed),
+        inv_type: dungeon.inventory_display_index(),
         max_level: crate::dungeon::max_depth(),
-        mpos: crate::ui::terminal::UI.get_mpos(),
+        mpos: ui.get_mpos(),
         no_food: crate::dungeon::no_food(),
         a_class: a_class.to_vec(),
-        count: DUNGEON.command_state.count.load(Ordering::Relaxed),
-        repeat_command: Some(DUNGEON.command_state.repeat_command.get()),
-        run_command: Some(DUNGEON.command_state.run_command.get()),
-        new_count: DUNGEON.command_state.new_count.get(),
-        food_left: DUNGEON.player.food_left.load(std::sync::atomic::Ordering::Relaxed),
+        count: dungeon.command_state.count.load(Ordering::Relaxed),
+        repeat_command: Some(dungeon.command_state.repeat_command.get()),
+        run_command: Some(dungeon.command_state.run_command.get()),
+        new_count: dungeon.command_state.new_count.get(),
+        food_left: dungeon.player.food_left.load(Ordering::Relaxed),
         lastscore: -1,
-        no_command: DUNGEON.command_state.no_command.load(Ordering::Relaxed),
-        no_move: DUNGEON.command_state.no_move.load(Ordering::Relaxed),
-        purse: DUNGEON.player.purse.load(std::sync::atomic::Ordering::Relaxed),
-        quiet: DUNGEON.player.quiet.load(std::sync::atomic::Ordering::Relaxed),
-        vf_hit,
-        seed: DUNGEON.seed_metadata(),
+        no_command: dungeon.command_state.no_command.load(Ordering::Relaxed),
+        no_move: dungeon.command_state.no_move.load(Ordering::Relaxed),
+        purse: dungeon.player.purse.load(Ordering::Relaxed),
+        quiet: dungeon.player.quiet.load(Ordering::Relaxed),
+        vf_hit: dungeon.command_state.vf_hit.load(Ordering::Relaxed),
+        seed: dungeon.seed_metadata(),
         e_levels: e_levels.to_vec(),
         delta: IVec2::ZERO,
         oldpos,
 
         monster_stats,
-        arm_info: obj_states(&arm_info),
-        pot_info: obj_states(&pot_info),
-        ring_info: obj_states(&ring_info),
-        scr_info: obj_states(&scr_info),
-        weap_info: obj_states(&weap_info),
-        ws_info: obj_states(&ws_info),
-        things: obj_states(&things),
+        arm_info: obj_states(&dungeon.arm_info.read().unwrap()[..]),
+        pot_info: obj_states(&dungeon.pot_info.read().unwrap()[..]),
+        ring_info: obj_states(&dungeon.ring_info.read().unwrap()[..]),
+        scr_info: obj_states(&dungeon.scr_info.read().unwrap()[..]),
+        weap_info: obj_states(&dungeon.weap_info.read().unwrap()[..]),
+        ws_info: obj_states(&dungeon.ws_info.read().unwrap()[..]),
+        things: obj_states(&dungeon.things.read().unwrap()[..]),
 
         daemons,
 
@@ -552,17 +564,21 @@ unsafe fn build_snapshot() -> GameSnapshot {
         player_pack,
         equipment,
         level,
-        max_stats: DUNGEON.player.max_stats(),
+        max_stats: dungeon.player.max_stats(),
         oldrp,
-        between: DUNGEON.scheduler.between(),
-        group: DUNGEON.group.load(std::sync::atomic::Ordering::Relaxed),
+        between: dungeon.scheduler.between(),
+        group: dungeon.group.load(Ordering::Relaxed),
         nh: IVec2::ZERO,
     }
 }
 
 /// Serializes the whole game state into `out` as RON.
 pub fn rs_save_file(out: &mut dyn Write) -> std::io::Result<()> {
-    let snapshot = unsafe { build_snapshot() };
+    save_dungeon(out, &DUNGEON, &UI)
+}
+
+pub(crate) fn save_dungeon(out: &mut dyn Write, dungeon: &Dungeon, ui: &UiState) -> std::io::Result<()> {
+    let snapshot = build_snapshot(dungeon, ui);
     let pretty = ron::ser::PrettyConfig::default();
     let text = ron::ser::to_string_pretty(&snapshot, pretty)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
@@ -574,11 +590,15 @@ pub fn rs_save_file(out: &mut dyn Write) -> std::io::Result<()> {
 
 /// Restores the whole game state from the RON document in `input`.
 pub fn rs_restore_file(input: &mut dyn Read) -> std::io::Result<()> {
+    restore_dungeon(input, &DUNGEON, &UI)
+}
+
+pub(crate) fn restore_dungeon(input: &mut dyn Read, dungeon: &Dungeon, ui: &UiState) -> std::io::Result<()> {
     let mut text = String::new();
     input.read_to_string(&mut text)?;
     let snapshot: GameSnapshot = ron::de::from_str(&text)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    unsafe { apply_snapshot(snapshot) };
+    apply_snapshot(dungeon, ui, snapshot);
     Ok(())
 }
 
@@ -594,52 +614,47 @@ fn resolve_static_str<'a>(value: &str, table: &'a [&'a str]) -> &'a str {
     table.iter().find(|&&c| c == value).copied().unwrap_or("")
 }
 
-/// Applies a restored [`GameSnapshot`] back into the live process-wide state.
-unsafe fn apply_snapshot(s: GameSnapshot) {
+/// Applies a restored [`GameSnapshot`] to the supplied dungeon and UI.
+fn apply_snapshot(dungeon: &Dungeon, ui: &UiState, s: GameSnapshot) {
     use crate::game::globals::*;
 
     // ── boolean/char flags ──────────────────────────────────────────────
-    macro_rules! set_flag {
-        ($name:ident) => {
-            $name = s.$name as u8;
-        };
-    }
-    set_flag!(after);
-    DUNGEON.command_state.again.store(s.again as u8, Ordering::Relaxed);
-    DUNGEON.set_seen_stairs(s.seenstairs);
-    DUNGEON.set_amulet(s.amulet);
-    DUNGEON.command_state.door_stop.store(s.door_stop as u8, Ordering::Relaxed);
-    DUNGEON.set_fight_flush(s.fight_flush);
-    DUNGEON.command_state.firstmove.store(s.firstmove as u8, Ordering::Relaxed);
-    set_flag!(has_hit);
-    DUNGEON.set_jump(s.jump);
-    set_flag!(kamikaze);
-    crate::ui::terminal::UI.lower_msg.store(s.lower_msg as u8, std::sync::atomic::Ordering::Relaxed);
-    DUNGEON.command_state.move_on.set(s.move_on);
-    crate::ui::terminal::UI.msg_esc.store(s.msg_esc as u8, std::sync::atomic::Ordering::Relaxed);
-    DUNGEON.set_passgo(s.passgo);
-    DUNGEON.set_playing(s.playing);
-    set_flag!(running);
-    crate::ui::terminal::UI.save_msg.store(s.save_msg as u8, std::sync::atomic::Ordering::Relaxed);
-    DUNGEON.set_see_floor(s.see_floor);
-    crate::ui::terminal::UI.stat_msg.store(s.stat_msg as u8, std::sync::atomic::Ordering::Relaxed);
+    dungeon.command_state.after.store(s.after as u8, Ordering::Relaxed);
+    dungeon.command_state.again.store(s.again as u8, Ordering::Relaxed);
+    dungeon.set_seen_stairs(s.seenstairs);
+    dungeon.set_amulet(s.amulet);
+    dungeon.command_state.door_stop.store(s.door_stop as u8, Ordering::Relaxed);
+    dungeon.set_fight_flush(s.fight_flush);
+    dungeon.command_state.firstmove.store(s.firstmove as u8, Ordering::Relaxed);
+    dungeon.command_state.has_hit.store(s.has_hit as u8, Ordering::Relaxed);
+    dungeon.set_jump(s.jump);
+    dungeon.command_state.kamikaze.store(s.kamikaze as u8, Ordering::Relaxed);
+    ui.lower_msg.store(s.lower_msg as u8, Ordering::Relaxed);
+    dungeon.command_state.move_on.set(s.move_on);
+    ui.msg_esc.store(s.msg_esc as u8, Ordering::Relaxed);
+    dungeon.set_passgo(s.passgo);
+    dungeon.set_playing(s.playing);
+    dungeon.command_state.running.store(s.running as u8, Ordering::Relaxed);
+    ui.save_msg.store(s.save_msg as u8, Ordering::Relaxed);
+    dungeon.set_see_floor(s.see_floor);
+    ui.stat_msg.store(s.stat_msg as u8, Ordering::Relaxed);
     // Keep the serialized terse field for compatibility, but output is now
     // fixed to verbose by the compile-time constant.
-    set_flag!(to_death);
-    DUNGEON.set_tombstone(s.tombstone);
-    crate::wizard::set_wizard_mode(s.wizard);
-    *DUNGEON.player.pack_used.lock().unwrap_or_else(|poison| poison.into_inner()) = s.pack_used;
-    DUNGEON.command_state.runch.set(s.runch);
+    dungeon.command_state.to_death.store(s.to_death as u8, Ordering::Relaxed);
+    dungeon.set_tombstone(s.tombstone);
+    dungeon.set_wizard_mode(s.wizard);
+    *dungeon.player.pack_used.lock().unwrap_or_else(|poison| poison.into_inner()) = s.pack_used;
+    dungeon.command_state.runch.set(s.runch);
 
     // ── strings / string tables ─────────────────────────────────────────
-    DUNGEON.set_file_name(s.file_name);
-    crate::ui::terminal::UI.set_huh_string(&s.huh);
-    crate::ui::terminal::UI.set_prbuf(s.prbuf);
-    DUNGEON.set_release(s.release);
-    DUNGEON.set_whoami(s.whoami);
-    DUNGEON.set_fruit(s.fruit);
-    DUNGEON.set_home(s.home);
-    DUNGEON.set_scroll_names(s.scroll_names);
+    dungeon.set_file_name(s.file_name);
+    ui.set_huh_string(&s.huh);
+    ui.set_prbuf(s.prbuf);
+    dungeon.set_release(s.release);
+    dungeon.set_whoami(s.whoami);
+    dungeon.set_fruit(s.fruit);
+    dungeon.set_home(s.home);
+    dungeon.set_scroll_names(s.scroll_names);
     // Legacy inv_t_names and trap_names cannot override the fixed tables.
     let mut colors = [""; 14];
     for (i, name) in s.p_colors.iter().enumerate() {
@@ -647,7 +662,7 @@ unsafe fn apply_snapshot(s: GameSnapshot) {
             colors[i] = resolve_static_str(name, &crate::colors::POTION_COLORS);
         }
     }
-    DUNGEON.set_p_colors(colors);
+    dungeon.set_p_colors(colors);
     let mut stones = [""; 14];
     for (i, name) in s.r_stones.iter().enumerate() {
         if i < stones.len() {
@@ -658,7 +673,7 @@ unsafe fn apply_snapshot(s: GameSnapshot) {
                 .unwrap_or("");
         }
     }
-    DUNGEON.set_r_stones(stones);
+    dungeon.set_r_stones(stones);
     let mut kinds = [""; 14];
     for (i, name) in s.ws_type.iter().enumerate() {
         if i < kinds.len() {
@@ -683,44 +698,42 @@ unsafe fn apply_snapshot(s: GameSnapshot) {
             };
         }
     }
-    DUNGEON.set_ws_type(kinds);
-    DUNGEON.set_ws_made(materials);
+    dungeon.set_ws_type(kinds);
+    dungeon.set_ws_made(materials);
 
     // ── numeric globals ─────────────────────────────────────────────────
-    DUNGEON.command_state.l_last_comm.set(s.l_last_comm);
-    DUNGEON.command_state.l_last_dir.set(s.l_last_dir);
-    DUNGEON.command_state.last_comm.set(s.last_comm);
-    DUNGEON.command_state.last_dir.set(s.last_dir);
-    DUNGEON.set_ntraps(s.ntraps);
-    DUNGEON.player.hungry_state.store(s.hungry_state, std::sync::atomic::Ordering::Relaxed);
-    DUNGEON.player.inpack.store(s.inpack, std::sync::atomic::Ordering::Relaxed);
-    DUNGEON.set_inventory_display_index(s.inv_type);
+    dungeon.command_state.l_last_comm.set(s.l_last_comm);
+    dungeon.command_state.l_last_dir.set(s.l_last_dir);
+    dungeon.command_state.last_comm.set(s.last_comm);
+    dungeon.command_state.last_dir.set(s.last_dir);
+    dungeon.set_ntraps(s.ntraps);
+    dungeon.player.hungry_state.store(s.hungry_state, Ordering::Relaxed);
+    dungeon.player.inpack.store(s.inpack, Ordering::Relaxed);
+    dungeon.set_inventory_display_index(s.inv_type);
     crate::dungeon::set_max_depth(s.max_level);
-    crate::ui::terminal::UI.set_mpos(s.mpos);
+    ui.set_mpos(s.mpos);
     crate::dungeon::set_no_food(s.no_food);
     // Legacy a_class and e_levels cannot override the fixed game rules.
-    DUNGEON.command_state.count.store(s.count, Ordering::Relaxed);
-    DUNGEON.command_state.repeat_command.set(s.repeat_command.unwrap_or(Command::UnknownKey));
-    DUNGEON.command_state.run_command.set(s.run_command.unwrap_or(Command::UnknownKey));
-    DUNGEON.command_state.new_count.set(s.new_count);
+    dungeon.command_state.count.store(s.count, Ordering::Relaxed);
+    dungeon.command_state.repeat_command.set(s.repeat_command.unwrap_or(Command::UnknownKey));
+    dungeon.command_state.run_command.set(s.run_command.unwrap_or(Command::UnknownKey));
+    dungeon.command_state.new_count.set(s.new_count);
     // Older saves did not retain the command paired with a repeat count.
     if s.repeat_command.is_none() {
-        DUNGEON.command_state.count.store(0, Ordering::Relaxed);
+        dungeon.command_state.count.store(0, Ordering::Relaxed);
     }
-    DUNGEON.player.food_left.store(s.food_left, std::sync::atomic::Ordering::Relaxed);
-    DUNGEON.command_state.no_command.store(s.no_command, Ordering::Relaxed);
-    DUNGEON.command_state.no_move.store(s.no_move, Ordering::Relaxed);
-    DUNGEON.player.purse.store(s.purse, std::sync::atomic::Ordering::Relaxed);
-    DUNGEON.player.quiet.store(s.quiet, std::sync::atomic::Ordering::Relaxed);
-    vf_hit = s.vf_hit;
-    DUNGEON.set_seed_metadata(s.seed);
-    DUNGEON.lamp_history.set(s.oldpos, s.oldrp);
+    dungeon.player.food_left.store(s.food_left, Ordering::Relaxed);
+    dungeon.command_state.no_command.store(s.no_command, Ordering::Relaxed);
+    dungeon.command_state.no_move.store(s.no_move, Ordering::Relaxed);
+    dungeon.player.purse.store(s.purse, Ordering::Relaxed);
+    dungeon.player.quiet.store(s.quiet, Ordering::Relaxed);
+    dungeon.command_state.vf_hit.store(s.vf_hit, Ordering::Relaxed);
+    dungeon.set_seed_metadata(s.seed);
+    dungeon.lamp_history.set(s.oldpos, s.oldrp);
 
     // ── in-place tables ─────────────────────────────────────────────────
-    for (i, stats) in s.monster_stats.iter().enumerate() {
-        if i < monsters.len() {
-            monsters[i].m_stats = *stats;
-        }
+    for (monster, stats) in dungeon.monster_info.write().unwrap().iter_mut().zip(&s.monster_stats) {
+        monster.m_stats = *stats;
     }
     let apply_obj = |table: &mut [ObjInfo], states: &[ObjInfoState]| {
         for (i, st) in states.iter().enumerate() {
@@ -730,26 +743,32 @@ unsafe fn apply_snapshot(s: GameSnapshot) {
             }
         }
     };
-    apply_obj(&mut arm_info, &s.arm_info);
-    apply_obj(&mut pot_info, &s.pot_info);
-    apply_obj(&mut ring_info, &s.ring_info);
-    apply_obj(&mut scr_info, &s.scr_info);
-    apply_obj(&mut weap_info, &s.weap_info);
-    apply_obj(&mut ws_info, &s.ws_info);
-    apply_obj(&mut things, &s.things);
+    apply_obj(&mut dungeon.arm_info.write().unwrap()[..], &s.arm_info);
+    apply_obj(&mut dungeon.pot_info.write().unwrap()[..], &s.pot_info);
+    apply_obj(&mut dungeon.ring_info.write().unwrap()[..], &s.ring_info);
+    apply_obj(&mut dungeon.scr_info.write().unwrap()[..], &s.scr_info);
+    apply_obj(&mut dungeon.weap_info.write().unwrap()[..], &s.weap_info);
+    apply_obj(&mut dungeon.ws_info.write().unwrap()[..], &s.ws_info);
+    apply_obj(&mut dungeon.things.write().unwrap()[..], &s.things);
 
     // ── daemons ─────────────────────────────────────────────────────────
-    DUNGEON.scheduler.restore(&s.daemons);
+    dungeon.scheduler.restore(&s.daemons);
 
     // ── level ───────────────────────────────────────────────────────────
-    DUNGEON.monster_list.clear();
-    DUNGEON.monster_map.clear();
+    dungeon.monster_list.clear();
+    dungeon.monster_map.clear();
 
-    let room_gold = s.level.room_gold.clone();
-    crate::game::with_current_level_mut(|lvl| {
+    dungeon.with_level_mut(|lvl| {
         lvl.depth = s.level.depth;
         lvl.stairs = s.level.stairs;
         lvl.rooms = s.level.rooms.clone();
+        // Older saves can carry a separate chase coordinate. Prefer the room's
+        // recorded position, since the old mirror could contain zero for live gold.
+        for (room, &legacy_gold) in lvl.rooms.iter_mut().zip(&s.level.room_gold) {
+            if room.gold == IVec2::ZERO {
+                room.gold = legacy_gold;
+            }
+        }
         lvl.room_graph = s.level.room_graph.clone();
         lvl.passages = s.level.passages.clone();
         lvl.map = s.level.map.clone();
@@ -760,8 +779,8 @@ unsafe fn apply_snapshot(s: GameSnapshot) {
             .items
             .iter()
             .map(|data| {
-                let item = DUNGEON.objects.new_item_id();
-                let _ = DUNGEON.objects.with_mut(item, |t| {
+                let item = dungeon.objects.new_item_id();
+                let _ = dungeon.objects.with_mut(item, |t| {
                     if let Thing::Object { data: slot, .. } = t {
                         *slot = data.clone();
                     }
@@ -770,20 +789,13 @@ unsafe fn apply_snapshot(s: GameSnapshot) {
             })
             .collect();
     });
-    crate::game::set_current_depth(s.level.depth);
-
-    // Restore the stable per-room gold coordinate array (chase-target backing).
-    for (i, g) in room_gold.iter().enumerate() {
-        if i < crate::game::ROOM_GOLD.len() {
-            crate::game::ROOM_GOLD[i] = *g;
-        }
-    }
+    dungeon.set_current_depth(s.level.depth);
 
     // ── monsters ────────────────────────────────────────────────────────
     let mut monster_ids: Vec<MonsterId> = Vec::new();
     for snap in &s.monsters {
-        let id = DUNGEON.monster_list.spawn_actor();
-        DUNGEON.monster_list.with_mut(id, |t| {
+        let id = dungeon.monster_list.spawn_actor();
+        dungeon.monster_list.with_mut(id, |t| {
             if let Thing::Monster { data } = t {
                 data.t_pos = snap.t_pos;
                 data.t_turn = snap.t_turn;
@@ -796,21 +808,21 @@ unsafe fn apply_snapshot(s: GameSnapshot) {
                 data.t_dest = crate::entity::player::DestRef::None;
             }
         });
-        let pack = build_object_list(&snap.t_pack);
-        crate::entity::player::set_monster_pack(id, pack, &DUNGEON);
+        let pack = build_object_list(dungeon, &snap.t_pack);
+        crate::entity::player::set_monster_pack(id, pack, dungeon);
         monster_ids.push(id);
     }
 
     // Monster occupancy.
     for &(y, x, idx) in &s.level.monster_cells {
         if let Some(&id) = monster_ids.get(idx) {
-            crate::game::set_monster_id(y as i32, x as i32, Some(id));
+            dungeon.monster_map.set(y, x, Some(id));
         }
     }
 
     // Resolve object, monster and room-gold chase targets to live handles now
     // that everything exists.
-    let item_ids = crate::game::item_ids();
+    let item_ids = level_item_ids(dungeon);
     for (i, snap) in s.monsters.iter().enumerate() {
         let id = monster_ids[i];
         let live = match snap.t_dest {
@@ -826,11 +838,11 @@ unsafe fn apply_snapshot(s: GameSnapshot) {
                 crate::entity::player::DestRef::Monster,
             ),
         };
-        crate::entity::player::set_monster_dest(id, live, &DUNGEON);
+        crate::entity::player::set_monster_dest(id, live, dungeon);
     }
 
     // ── player ──────────────────────────────────────────────────────────
-    DUNGEON.player.with_monster_mut(|data| {
+    dungeon.player.with_monster_mut(|data| {
         data.t_pos = s.player.t_pos;
         data.t_turn = s.player.t_turn;
         data.t_type = s.player.t_type;
@@ -841,53 +853,89 @@ unsafe fn apply_snapshot(s: GameSnapshot) {
         data.t_room = s.player.t_room;
         data.t_dest = crate::entity::player::DestRef::None;
     });
-    let player_pack = build_object_list(&s.player_pack);
-    DUNGEON.player.set_pack(player_pack.clone());
-    DUNGEON.player.set_weapon_id(None);
-    DUNGEON.player.set_armor_id(None);
-    DUNGEON.player.set_left_ring_id(None);
-    DUNGEON.player.set_right_ring_id(None);
+    let player_pack = build_object_list(dungeon, &s.player_pack);
+    dungeon.player.set_pack(player_pack.clone());
+    dungeon.player.set_weapon_id(None);
+    dungeon.player.set_armor_id(None);
+    dungeon.player.set_left_ring_id(None);
+    dungeon.player.set_right_ring_id(None);
 
-    DUNGEON.player.set_armor_id(resolve_id(&player_pack, s.equipment.armor));
-    DUNGEON.player.set_left_ring_id(resolve_id(&player_pack, s.equipment.left_ring));
-    DUNGEON.player.set_right_ring_id(resolve_id(&player_pack, s.equipment.right_ring));
-    DUNGEON.player.set_weapon_id(resolve_id(&player_pack, s.equipment.weapon));
-    DUNGEON.command_state.last_pick.set(resolve_id(&player_pack, s.equipment.last_pick));
-    DUNGEON.command_state.l_last_pick.set(resolve_id(&player_pack, s.equipment.l_last_pick));
+    dungeon.player.set_armor_id(resolve_id(&player_pack, s.equipment.armor));
+    dungeon.player.set_left_ring_id(resolve_id(&player_pack, s.equipment.left_ring));
+    dungeon.player.set_right_ring_id(resolve_id(&player_pack, s.equipment.right_ring));
+    dungeon.player.set_weapon_id(resolve_id(&player_pack, s.equipment.weapon));
+    dungeon.command_state.last_pick.set(resolve_id(&player_pack, s.equipment.last_pick));
+    dungeon.command_state.l_last_pick.set(resolve_id(&player_pack, s.equipment.l_last_pick));
 
     // ── misc ────────────────────────────────────────────────────────────
-    DUNGEON.player.set_max_stats(s.max_stats);
-    DUNGEON.scheduler.set_between(s.between);
-    DUNGEON.group.store(s.group, std::sync::atomic::Ordering::Relaxed);
+    dungeon.player.set_max_stats(s.max_stats);
+    dungeon.scheduler.set_between(s.between);
+    dungeon.group.store(s.group, Ordering::Relaxed);
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
+    fn restore_reconciles_legacy_room_gold_positions_in_the_target_dungeon() {
+        use super::*;
+        let first = Dungeon::empty();
+        let second = Dungeon::empty();
+        let first_ui = UiState::new();
+        let second_ui = UiState::new();
+        let placed_gold = IVec2::new(13, 8);
+        let legacy_gold = IVec2::new(20, 9);
+        let original_gold = IVec2::new(5, 6);
+        first.with_level_mut(|level| level.rooms[0].gold = original_gold);
+        first_ui.set_mpos(1);
+        let mut saved = build_snapshot(&second, &second_ui);
+        saved.level.rooms[0].gold = placed_gold;
+        saved.level.rooms[1].gold = IVec2::ZERO;
+        saved.level.room_gold = vec![IVec2::ZERO, legacy_gold];
+        saved.mpos = 2;
+        saved.running = true;
+        saved.pot_info[0].know = true;
+
+        let encoded = ron::to_string(&saved).unwrap();
+        restore_dungeon(&mut encoded.as_bytes(), &second, &second_ui).unwrap();
+
+        let restored = build_snapshot(&second, &second_ui);
+        assert_eq!(restored.level.rooms[0].gold, placed_gold);
+        assert_eq!(restored.level.rooms[1].gold, legacy_gold);
+        assert_eq!(&restored.level.room_gold[..2], &[placed_gold, legacy_gold]);
+        assert_eq!(restored.mpos, 2);
+        assert!(restored.running && restored.pot_info[0].know);
+
+        let unchanged = build_snapshot(&first, &first_ui);
+        assert_eq!(unchanged.level.rooms[0].gold, original_gold);
+        assert_eq!(unchanged.mpos, 1);
+        assert!(!unchanged.running && !unchanged.pot_info[0].know);
+    }
+
+    #[test]
     fn action_disable_snapshot_round_trips_exact_signed_values() {
         use super::*;
         unsafe {
-            let original = build_snapshot();
+            let original = build_snapshot(&DUNGEON, &UI);
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 for (no_move, no_command) in [(0, 0), (2, 7), (-1, -9),
                     (i32::MIN, i32::MAX), (i32::MAX, i32::MIN)] {
                     DUNGEON.command_state.no_move.store(no_move, Ordering::Relaxed);
                     DUNGEON.command_state.no_command.store(no_command, Ordering::Relaxed);
-                    let saved = build_snapshot();
+                    let saved = build_snapshot(&DUNGEON, &UI);
                     assert_eq!((saved.no_move, saved.no_command), (no_move, no_command));
                     let text = ron::ser::to_string(&saved).unwrap();
                     assert!(text.contains(&format!("no_move:{no_move}")));
                     assert!(text.contains(&format!("no_command:{no_command}")));
                     DUNGEON.command_state.no_move.store(123, Ordering::Relaxed);
                     DUNGEON.command_state.no_command.store(456, Ordering::Relaxed);
-                    apply_snapshot(ron::de::from_str(&text).unwrap());
+                    apply_snapshot(&DUNGEON, &UI, ron::de::from_str(&text).unwrap());
                     assert_eq!(DUNGEON.command_state.no_move.load(Ordering::Relaxed), no_move);
                     assert_eq!(DUNGEON.command_state.no_command.load(Ordering::Relaxed), no_command);
-                    let restored = build_snapshot();
+                    let restored = build_snapshot(&DUNGEON, &UI);
                     assert_eq!((restored.no_move, restored.no_command), (no_move, no_command));
                 }
             }));
-            apply_snapshot(original);
+            apply_snapshot(&DUNGEON, &UI, original);
             if let Err(error) = result {
                 std::panic::resume_unwind(error);
             }
@@ -898,7 +946,7 @@ mod tests {
     fn owned_run_control_preserves_live_snapshot_fields_and_direction_tokens() {
         use super::*;
         unsafe {
-            let original = build_snapshot();
+            let original = build_snapshot(&DUNGEON, &UI);
             for enabled in [true, false] {
                 for (token, direction) in [("None", Direction::None), ("West", Direction::West),
                     ("South", Direction::South), ("North", Direction::North), ("East", Direction::East),
@@ -906,50 +954,50 @@ mod tests {
                     ("SouthWest", Direction::SouthWest), ("SouthEast", Direction::SouthEast)] {
                     DUNGEON.command_state.door_stop.store(enabled as u8, Ordering::Relaxed);
                     DUNGEON.command_state.runch.set(direction);
-                    let text = ron::ser::to_string(&build_snapshot()).unwrap();
+                    let text = ron::ser::to_string(&build_snapshot(&DUNGEON, &UI)).unwrap();
                     assert!(text.contains(&format!("door_stop:{enabled}")));
                     assert!(text.contains(&format!("runch:{token}")));
                     DUNGEON.command_state.door_stop.store(!enabled as u8, Ordering::Relaxed);
                     DUNGEON.command_state.runch.set(Direction::None);
-                    apply_snapshot(ron::de::from_str(&text).unwrap());
+                    apply_snapshot(&DUNGEON, &UI, ron::de::from_str(&text).unwrap());
                     assert_eq!(DUNGEON.command_state.door_stop.load(Ordering::Relaxed) != 0, enabled);
                     assert_eq!(DUNGEON.command_state.runch.get(), direction);
                 }
             }
-            apply_snapshot(original);
+            apply_snapshot(&DUNGEON, &UI, original);
         }
     }
     #[test]
     fn lifecycle_paths_and_version_remain_live_saved_metadata() {
         use super::*;
         unsafe {
-            let original = build_snapshot();
+            let original = build_snapshot(&DUNGEON, &UI);
             for (home, file, release) in [("/custom/", "custom.save", "custom-version"), ("", "", "")] {
-                let mut saved = build_snapshot();
+                let mut saved = build_snapshot(&DUNGEON, &UI);
                 saved.playing = false;
                 saved.home = home.to_owned();
                 saved.file_name = file.to_owned();
                 saved.release = release.to_owned();
                 let text = ron::ser::to_string(&saved).unwrap();
-                apply_snapshot(ron::de::from_str(&text).unwrap());
+                apply_snapshot(&DUNGEON, &UI, ron::de::from_str(&text).unwrap());
                 assert!(!DUNGEON.playing());
                 assert_eq!(DUNGEON.home(), home);
                 assert_eq!(DUNGEON.file_name(), file);
                 let effective_version = if release.is_empty() { crate::vers::DEFAULT_RELEASE } else { release };
-                let restored = build_snapshot();
+                let restored = build_snapshot(&DUNGEON, &UI);
                 assert!(!restored.playing);
                 assert_eq!(restored.home, home);
                 assert_eq!(restored.file_name, file);
                 assert_eq!(restored.release, effective_version);
             }
-            apply_snapshot(original);
+            apply_snapshot(&DUNGEON, &UI, original);
         }
     }
     #[test]
     fn all_eight_owned_fields_are_live_saved_and_restored() {
         use super::*;
         unsafe {
-            let original = build_snapshot();
+            let original = build_snapshot(&DUNGEON, &UI);
             for enabled in [true, false] {
                 DUNGEON.set_fight_flush(enabled);
                 DUNGEON.set_jump(enabled);
@@ -959,7 +1007,7 @@ mod tests {
                 DUNGEON.command_state.firstmove.store(enabled as u8, Ordering::Relaxed);
                 let pair = if enabled { (IVec2::new(5, 6), Some(2)) } else { (IVec2::new(7, 8), None) };
                 DUNGEON.lamp_history.set(pair.0, pair.1);
-                let saved = build_snapshot();
+                let saved = build_snapshot(&DUNGEON, &UI);
                 assert_eq!((saved.fight_flush, saved.jump, saved.passgo), (enabled, enabled, enabled));
                 assert_eq!((saved.see_floor, saved.tombstone, saved.firstmove), (!enabled, !enabled, enabled));
                 assert_eq!((saved.oldpos, saved.oldrp), pair);
@@ -971,14 +1019,14 @@ mod tests {
                 DUNGEON.set_tombstone(enabled);
                 DUNGEON.command_state.firstmove.store(!enabled as u8, Ordering::Relaxed);
                 DUNGEON.lamp_history.set(IVec2::ZERO, None);
-                apply_snapshot(ron::de::from_str(&text).unwrap());
-                let restored = build_snapshot();
+                apply_snapshot(&DUNGEON, &UI, ron::de::from_str(&text).unwrap());
+                let restored = build_snapshot(&DUNGEON, &UI);
                 assert_eq!((restored.fight_flush, restored.jump, restored.passgo), (enabled, enabled, enabled));
                 assert_eq!((restored.see_floor, restored.tombstone, restored.firstmove), (!enabled, !enabled, enabled));
                 assert_eq!((restored.oldpos, restored.oldrp), pair);
                 assert_eq!(DUNGEON.lamp_history.get(), pair);
             }
-            apply_snapshot(original);
+            apply_snapshot(&DUNGEON, &UI, original);
         }
     }
     use super::*;
@@ -1199,9 +1247,9 @@ mod tests {
         unsafe {
             // Restore the complete original snapshot after exercising the
             // compatibility boundary, rather than leaving state for other tests.
-            let original = build_snapshot();
-            let mut legacy = build_snapshot();
-            let mut random = crate::rnd::RNG.lock().unwrap();
+            let original = build_snapshot(&DUNGEON, &UI);
+            let mut legacy = build_snapshot(&DUNGEON, &UI);
+            let mut random = DUNGEON.random.lock().unwrap();
             random.set_seed(123);
             let expected = [random.rnd(1000), random.rnd(1000)];
             random.set_seed(123);
@@ -1220,10 +1268,10 @@ mod tests {
             legacy.dir_ch = Direction::West;
             legacy.delta = IVec2::new(99, 99);
             legacy.move_on = true;
-            apply_snapshot(legacy);
-            let restored = build_snapshot();
+            apply_snapshot(&DUNGEON, &UI, legacy);
+            let restored = build_snapshot(&DUNGEON, &UI);
             assert_eq!(random.rnd(1000), expected[1], "metadata restore must not reseed RNG");
-            apply_snapshot(original);
+            apply_snapshot(&DUNGEON, &UI, original);
             assert!(!restored.got_ltc);
             assert!(!restored.in_shell);
             assert_eq!(restored.orig_dsusp, 0);

@@ -36,7 +36,7 @@ This repository still has a number of process-wide Rust globals and singleton ow
 Functions in [src/item/mod.rs](src/item/mod.rs) and [src/entity/mod.rs](src/entity/mod.rs) no longer directly access mutable process-wide globals. Each dependency is passed separately through function parameters; there is no aggregate context object. This changes how state is accessed, not where the remaining globals are stored.
 
 - Dungeon, player, monster, and object storage is supplied through `&Dungeon` or `&ThingArena` parameters.
-- Random draws use a supplied `&mut Random`, rather than locking `RNG` inside these modules.
+- Random draws use a supplied `&mut Random`, with the generator borrowed by their callers.
 - Flags and counters such as `has_hit`, `running`, `count`, `inpack`, and `group`, and tables such as `monsters` and the item metadata arrays, are explicit parameters. UI-dependent item operations also receive their UI owner.
 - Values and shared references are used where appropriate. Reentrant mutable state is passed through individual raw pointers so an exclusive reference is not held across combat, input, or daemon callbacks. Callers must keep that storage valid and avoid conflicting borrows; immutable metadata snapshots are used where callbacks could otherwise mutate a borrowed table.
 - Message cursor and escape-flag dependencies are separate shared atomic references, supplied from `UiState`; no UI lock or exclusive borrow is retained across prompts.
@@ -86,11 +86,13 @@ The former `CURRENT_LEVEL`, `MONSTER_LIST`, `MONSTER_MAP`, `PLAYER`, and `OBJECT
 
 ### Core game globals
 
-The remaining mutable game-state bucket is in [src/game/globals.rs](src/game/globals.rs). Many player, movement, inventory, and message scalars remain separate globals; they have not all moved into owner structs.
+The remaining mutable game-state bucket is in [src/game/globals.rs](src/game/globals.rs). It supplies immutable defaults for the mutable item and monster tables owned by each dungeon.
 
-#### Boolean / flag globals
+#### Flags and combat state
 
 - `ALLSCORE`: immutable constant enabling the standard all-scores display mode.
+The turn and combat fields below belong to `Dungeon::command_state`.
+
 - `after`: toggles the post-move/status phase used by the command loop.
 - `has_hit`: tracks a pending abbreviated combat message so subsequent output can append to or finish it; it is not the attack-success result.
 - `kamikaze`: enables the special kamikaze behavior.
@@ -109,7 +111,7 @@ The remaining mutable game-state bucket is in [src/game/globals.rs](src/game/glo
 
 #### Runtime tables and arrays
 
-- `ROOM_GOLD`: stable per-room gold positions for chase targets.
+Chase targets read room gold coordinates from the owning level. Saves still carry the legacy `room_gold` field.
 - `monsters`: monster prototype table used for monster metadata and stats.
 - `things`: top-level object category metadata.
 - `arm_info`: armor item metadata and state.
@@ -128,13 +130,11 @@ The remaining mutable game-state bucket is in [src/game/globals.rs](src/game/glo
 The current owners and other module-local statics outside the main globals module include:
 
 - `DUNGEON`: current level, dungeon counters, live monsters, occupancy map, player, and object arena.
-- `RNG`: the shared `LazyLock<Mutex<Random>>` random-number generator in [src/rnd.rs](src/rnd.rs).
-- `WIZARD`: private atomic wizard-mode state in [src/wizard.rs](src/wizard.rs), reached through `wizard_mode()`, `set_wizard_mode()`, and `is_wizard()`. The old public mutable `wizard` global is absent; wizard helpers remain.
-- `LFD`: optional file handle used by platform locking helpers.
+- Each `Dungeon` owns its live generator and wizard mode. Score updates hold the lock-file handle for the duration of the write.
 - `UI`: the `UiState` owner in [src/ui/terminal.rs](src/ui/terminal.rs), containing the grid, cursor, reverse-video mode, timeout, shutdown state, terminal backend, pending-render flag, message buffer, and status caches. Former standalone terminal/message/cache globals are fields of this owner.
 
 `UiState` also owns the atomic pagination cursor `mpos` and message flags `msg_esc` (allow pagination escape), `save_msg` (remember messages, enabled by default), `lower_msg` (suppress initial capitalization), and `stat_msg` (show status in the message area). Its mutex-protected `huh` history and `prbuf` compatibility scratch buffer replace `HUH` and `PRBUF`. String accessors return copies and release locks before input or output callbacks. Existing snapshot fields remain unchanged and restore into this UI-owned state.
-- Exit-request atomics in [src/startup.rs](src/startup.rs) and the rendered-level cache in [src/daemon.rs](src/daemon.rs).
+- Exit-request atomics remain in [src/startup.rs](src/startup.rs). The rendered-level cache belongs to `UiState`.
 
 `CommandState` in [src/command_dispatch.rs](src/command_dispatch.rs) belongs to `Dungeon` and is passed into dispatch and direction input. It owns `again`, `firstmove`, `door_stop`, `runch`, `count`, `last_comm`, `last_dir`, `last_pick`, their `l_last_*` history, and `move_on`. Its repeat/run command fields and new-count flag replace the old `COUNTCH`, `DIRECTION`, and `NEWCOUNT` statics. `CommandValue` locks are released after each read/write, never retained across callbacks. The `Command` and `Direction` enums replace untyped command/direction bytes in gameplay state. Quit handling receives its command-versus-interrupt origin explicitly rather than using `q_comm`.
 
@@ -146,7 +146,7 @@ Former chase-coordinate, name-buffer, random-move return, and material-use scrat
 
 ### Randomness and runtime options
 
-`Random` owns a plain `StdRng`; synchronization belongs to the shared `RNG`, not the generator's fields. `rnd()`, `roll()`, and `set_seed()` are methods taking `&mut self`. Level/maze generation, item generation, random colors, trap messages, and item/entity gameplay effects receive `&mut Random` explicitly. Callers at the application boundary lock `RNG` and pass that generator onward; code already using the borrowed generator must not lock `RNG` again.
+`Random` owns a plain `StdRng`; the owning dungeon supplies the lock. `rnd()`, `roll()`, and `set_seed()` are methods taking `&mut self`. Level/maze generation, item generation, random colors, trap messages, and item/entity gameplay effects receive `&mut Random` explicitly. Callers at the application boundary borrow the owning dungeon’s generator and pass it onward.
 
 The runtime options in [src/options.rs](src/options.rs) are `flush`, `jump`, `seefloor`, `passgo`, `tombstone`, `inven`, `name`, `fruit`, and `file`. `terse` is no longer an option.
 
