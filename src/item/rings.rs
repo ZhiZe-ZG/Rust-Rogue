@@ -90,11 +90,9 @@ const USES: [i32; RingType::COUNT] = [
 
 /// Prompts for a ring and equips it on an available hand, applying immediate ring effects.
 ///
-/// # Safety
-/// Raw pointer parameters must remain valid for their accesses across reentrant
-/// input and message calls. `mpos` and `msg_esc` use shared atomic references.
+/// `mpos` and `msg_esc` use shared atomic references.
 /// `max_stats` uses a shared lock, with no guard held across gameplay helpers.
-pub unsafe fn ring_on(
+pub fn ring_on(
     random: &mut Random,
     dungeon: &Dungeon,
     terse: u8,
@@ -183,10 +181,9 @@ pub unsafe fn ring_on(
 
 /// Removes a worn ring from the chosen hand after passing drop constraints.
 ///
-/// # Safety
 /// `mpos` uses a shared atomic reference. `max_stats` uses a shared lock,
 /// with no guard held across gameplay helpers.
-pub unsafe fn ring_off(
+pub fn ring_off(
     random: &mut Random,
     dungeon: &Dungeon,
     terse: u8,
@@ -245,10 +242,8 @@ pub unsafe fn ring_off(
 
 /// Asks which hand the player means and returns LEFT, RIGHT, or -1 on escape.
 ///
-/// # Safety
-/// Input/message callbacks must satisfy their safety requirements. `mpos` uses
-/// a shared atomic reference, including across reentrant callbacks.
-pub unsafe fn gethand(terse: u8, mpos: &std::sync::atomic::AtomicI32) -> i32 {
+/// The prompt updates the supplied message cursor.
+pub fn gethand(terse: u8, mpos: &std::sync::atomic::AtomicI32) -> i32 {
     loop {
         if terse != 0 {
             msg_str("left or right ring? ");
@@ -278,7 +273,7 @@ pub unsafe fn gethand(terse: u8, mpos: &std::sync::atomic::AtomicI32) -> i32 {
 }
 
 /// Computes per-turn food impact for the ring on the given hand.
-pub unsafe fn ring_eat(hand: i32, random: &mut Random, dungeon: &Dungeon) -> i32 {
+pub fn ring_eat(hand: i32, random: &mut Random, dungeon: &Dungeon) -> i32 {
     let hand_idx = hand as usize;
     if hand_idx > RIGHT {
         return 0;
@@ -308,7 +303,7 @@ pub unsafe fn ring_eat(hand: i32, random: &mut Random, dungeon: &Dungeon) -> i32
 
 /// Returns bracketed ring bonus text for known stat-modifier rings.
 #[allow(dead_code)]
-unsafe fn ring_num(id: ThingId, dungeon: &Dungeon) -> String {
+fn ring_num(id: ThingId, dungeon: &Dungeon) -> String {
     let Some((know, which, o_arm)) = dungeon.objects.with_object(id, |o| {
         (o.o_flags.contains(ObjectFlags::KNOW), o.o_which, o.o_arm)
     }) else {
@@ -344,7 +339,7 @@ mod tests {
             o.o_which = RingType::Protection as i32;
             o.o_arm = -2;
         });
-        unsafe {
+        {
             assert_eq!(ring_num(id, &dungeon), "");
             dungeon.objects.with_object_mut(id, |o| o.o_flags.insert(ObjectFlags::KNOW));
             assert_eq!(ring_num(id, &dungeon), " [-2]");

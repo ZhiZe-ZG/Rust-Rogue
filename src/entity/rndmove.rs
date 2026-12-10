@@ -16,7 +16,7 @@ const SCROLL: u8 = b'?' as u8;
 ///
 /// Standing still is a valid outcome. Returns the chosen coordinate; the caller
 /// owns it, so no pointer is stored in a shared slot.
-pub unsafe fn rndmove_from(pos: IVec2, random: &mut Random, dungeon: &Dungeon) -> IVec2 {
+pub fn rndmove_from(pos: IVec2, random: &mut Random, dungeon: &Dungeon) -> IVec2 {
     let chosen = IVec2 {
         y: pos.y + random.rnd(3) - 1,
         x: pos.x + random.rnd(3) - 1,
@@ -66,6 +66,6 @@ pub unsafe fn rndmove_from(pos: IVec2, random: &mut Random, dungeon: &Dungeon) -
 
 /// rndmove:
 /// Move in a random direction if the monster/person is confused.
-pub unsafe fn rndmove(pos: IVec2, random: &mut Random, dungeon: &Dungeon) -> IVec2 {
+pub fn rndmove(pos: IVec2, random: &mut Random, dungeon: &Dungeon) -> IVec2 {
     rndmove_from(pos, random, dungeon)
 }

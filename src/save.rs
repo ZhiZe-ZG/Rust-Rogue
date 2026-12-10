@@ -97,7 +97,7 @@ fn commit_restore_path(dungeon: &crate::dungeon::Dungeon, file_name: &str) -> Re
 }
 
 /// Implements the interactive save command flow and then delegates the actual write to save_file.
-pub unsafe fn save_game() {
+pub fn save_game() {
     save_game_with_filename(crate::dungeon::DUNGEON.file_name_storage());
 }
 
@@ -105,7 +105,7 @@ fn copied_filename(storage: &RwLock<String>) -> String {
     storage.read().unwrap_or_else(|p| p.into_inner()).clone()
 }
 
-unsafe fn save_game_with_filename(filename: &RwLock<String>) {
+fn save_game_with_filename(filename: &RwLock<String>) {
     let mut c: i32;
     let mut buf: String;
 
@@ -201,12 +201,12 @@ unsafe fn save_game_with_filename(filename: &RwLock<String>) {
 
 /// Writes the RON save-file header and hands off the actual save payload to the
 /// state serializer.
-pub unsafe fn save_file(savef: &mut File) -> io::Result<()> {
+pub fn save_file(savef: &mut File) -> io::Result<()> {
     let path = PathBuf::from(crate::dungeon::DUNGEON.file_name());
     save_file_at(savef, &path)
 }
 
-unsafe fn save_file_at(savef: &mut File, path: &Path) -> io::Result<()> {
+fn save_file_at(savef: &mut File, path: &Path) -> io::Result<()> {
     let _ = std::io::stdout().write_all(b"\n");
     output::flush_now();
     use std::os::unix::fs::PermissionsExt;
@@ -227,7 +227,7 @@ fn write_save_data(savef: &mut dyn Write) -> io::Result<()> {
 /// Restores a saved game from disk, rebuilds runtime state, and resumes the main game loop.
 ///
 /// Save files are RON documents preceded by a short [`RON_MAGIC`] header line.
-pub unsafe fn restore(file: &str) -> Result<(), RestoreError> {
+pub fn restore(file: &str) -> Result<(), RestoreError> {
     restore_with_dungeon(file, &crate::dungeon::DUNGEON)
 }
 
@@ -235,7 +235,7 @@ fn resolve_restore_filename(file: &str, default: &RwLock<String>) -> String {
     if file == "-r" { copied_filename(default) } else { file.to_owned() }
 }
 
-unsafe fn restore_with_dungeon(file: &str, dungeon: &crate::dungeon::Dungeon) -> Result<(), RestoreError> {
+fn restore_with_dungeon(file: &str, dungeon: &crate::dungeon::Dungeon) -> Result<(), RestoreError> {
     let mut magic = [0u8; 12];
 
     // The caller passes a file argument (typically "-r").
@@ -290,15 +290,17 @@ unsafe fn restore_with_dungeon(file: &str, dungeon: &crate::dungeon::Dungeon) ->
 }
 
 /// Handles signal-triggered autosave by reopening the current save file and delegating to save_file.
-pub unsafe fn auto_save() -> io::Result<()> {
+pub fn auto_save() -> io::Result<()> {
     #[cfg(unix)]
     for signal in 0..32 {
-        libc::signal(signal, libc::SIG_IGN);
+        // SAFETY: SIG_IGN is a valid disposition. Unsupported signals are
+        // rejected by the OS, as before.
+        unsafe { libc::signal(signal, libc::SIG_IGN) };
     }
     auto_save_with_filename(crate::dungeon::DUNGEON.file_name_storage())
 }
 
-unsafe fn auto_save_with_filename(filename: &RwLock<String>) -> io::Result<()> {
+fn auto_save_with_filename(filename: &RwLock<String>) -> io::Result<()> {
     // One immutable path for create, remove, retry, and permission updates.
     let file_name = copied_filename(filename);
     if !file_name.is_empty() {
@@ -359,7 +361,7 @@ mod tests {
         let path = test_path("missing-save");
         let _ = std::fs::remove_file(&path);
 
-        let error = unsafe { restore(path.to_str().unwrap()) }.unwrap_err();
+        let error = restore(path.to_str().unwrap()).unwrap_err();
         assert!(matches!(error, RestoreError::Open { .. }));
         assert!(error.to_string().contains(&path.display().to_string()));
     }
@@ -369,7 +371,7 @@ mod tests {
         let path = test_path("truncated-save");
         std::fs::write(&path, []).unwrap();
 
-        let error = unsafe { restore(path.to_str().unwrap()) }.unwrap_err();
+        let error = restore(path.to_str().unwrap()).unwrap_err();
         assert!(matches!(error, RestoreError::ReadHeader { .. }));
         std::fs::remove_file(path).unwrap();
     }
@@ -379,7 +381,7 @@ mod tests {
         let path = test_path("invalid-save");
         std::fs::write(&path, b"INVALID HEADER\n").unwrap();
 
-        let error = unsafe { restore(path.to_str().unwrap()) }.unwrap_err();
+        let error = restore(path.to_str().unwrap()).unwrap_err();
         assert!(matches!(error, RestoreError::InvalidHeader { .. }));
         std::fs::remove_file(path).unwrap();
     }

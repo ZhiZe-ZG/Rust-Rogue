@@ -126,11 +126,9 @@ fn player_has(flag: MonsterFlags, dungeon: &Dungeon) -> bool {
 /// read_scroll:
 /// Read a scroll from the pack and apply its effect.
 ///
-/// # Safety
-/// `scr_info` must remain valid throughout the call. The
-/// metadata slices must cover their item kinds. Raw pointers avoid retaining
-/// exclusive state borrows across helpers such as `whatis` and `call_it`.
-pub(crate) unsafe fn read_scroll(
+/// The metadata slices must cover their item kinds. The scroll table lock is
+/// released before prompts such as `whatis` and `call_it`.
+pub(crate) fn read_scroll(
     random: &mut Random,
     dungeon: &Dungeon,
     ui: &UiState,
@@ -462,7 +460,7 @@ pub(crate) unsafe fn read_scroll(
 }
 
 /// Uncurse an item.
-pub unsafe fn uncurse_id(id: ThingId, dungeon: &Dungeon) {
+pub fn uncurse_id(id: ThingId, dungeon: &Dungeon) {
     dungeon.objects.with_object_mut(id, |o| o.o_flags.remove(ObjectFlags::CURSED));
 }
 
@@ -481,11 +479,11 @@ mod tests {
         dungeon.objects.with_object_mut(id, |o| o.o_flags = flags);
         other.objects.with_object_mut(other_id, |o| o.o_flags = flags);
 
-        unsafe { uncurse_id(id, &dungeon); }
+        uncurse_id(id, &dungeon);
 
         assert_eq!(dungeon.objects.with_object(id, |o| o.o_flags), Some(ObjectFlags::PROT));
         assert_eq!(other.objects.with_object(other_id, |o| o.o_flags), Some(flags));
         dungeon.objects.remove(id);
-        unsafe { uncurse_id(id, &dungeon); }
+        uncurse_id(id, &dungeon);
     }
 }

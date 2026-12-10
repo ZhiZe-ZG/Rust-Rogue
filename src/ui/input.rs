@@ -72,7 +72,7 @@ pub fn readchar() -> i32 {
         .get_key_event()
         .map_or(ERR, |event| curses_key_code(&event));
     if key == CTRL_C {
-        unsafe { crate::startup::quit(false) };
+        crate::startup::quit(false);
         return ESCAPE;
     }
     if key == ERR {
@@ -111,7 +111,7 @@ fn read_key_event() -> KeyEvent {
     if matches!(event.code, KeyCode::Char('c' | 'C'))
         && event.modifiers.contains(KeyModifiers::CONTROL)
     {
-        unsafe { crate::startup::quit(false) };
+        crate::startup::quit(false);
         return KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
     }
 

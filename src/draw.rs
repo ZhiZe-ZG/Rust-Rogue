@@ -12,8 +12,7 @@
 //!
 //! The Rust-native replacements for the legacy `look`, `erase_lamp`,
 //! `trip_ch`, `add_pass`, `enter_room`, `leave_room`, and `turnref` routines
-//! are plain Rust functions (`pub unsafe fn`), driven entirely by
-//! `DUNGEON`; no C ABI symbols are exported.
+//! use Rust dungeon and UI state.
 
 use crate::config::GameConfig;
 use crate::entity::chase::{roomin, see_monst};
@@ -117,7 +116,7 @@ fn wall_glyph(lvl: &crate::level::Level, y: usize, x: usize) -> u8 {
 ///
 /// Hidden doors render like the wall segment they replace until revealed;
 /// hidden traps render like floor until seen; passages always render `#`.
-pub(crate) unsafe fn terrain_chat_at(y: i32, x: i32) -> u8 {
+pub(crate) fn terrain_chat_at(y: i32, x: i32) -> u8 {
     terrain_chat_at_in(&DUNGEON, y, x)
 }
 
@@ -169,7 +168,7 @@ pub(crate) fn obj_glyph(id: ThingId) -> char {
     crate::item::arena::with_object(&DUNGEON.objects, id, |o| item_glyph(o.o_type)).unwrap_or(' ')
 }
 
-pub(crate) unsafe fn cell_glyph(y: i32, x: i32) -> u8 {
+pub(crate) fn cell_glyph(y: i32, x: i32) -> u8 {
     cell_glyph_in(&DUNGEON, y, x)
 }
 
@@ -183,7 +182,7 @@ fn cell_glyph_in(dungeon: &Dungeon, y: i32, x: i32) -> u8 {
 }
 
 /// Redraw one cell from the current game model.
-pub(crate) unsafe fn redraw_cell(y: i32, x: i32) {
+pub(crate) fn redraw_cell(y: i32, x: i32) {
     write_cell_glyph(IVec2::new(x, y), (cell_glyph(y, x) as u8) as char);
 }
 
@@ -251,7 +250,7 @@ pub(crate) fn write_reverse_video_cell_glyph_in(ui: &UiState, pos: IVec2, glyph:
 
 /// Visible glyph at `(y, x)`: a monster's disguise if one stands here,
 /// otherwise [`cell_glyph`].
-pub(crate) unsafe fn winat(y: i32, x: i32) -> u8 {
+pub(crate) fn winat(y: i32, x: i32) -> u8 {
     match game::monster_id_at(y, x) {
         None => cell_glyph(y, x),
         Some(id) => DUNGEON.monster_list
@@ -266,7 +265,7 @@ pub(crate) unsafe fn winat(y: i32, x: i32) -> u8 {
 /// Reassemble the legacy `p_flags` byte for `(y, x)` from the level flag
 /// grids: passage component number, `F_PASS`, `F_SEEN`, `F_REAL`, and the
 /// trap-kind nibble (overlapping low bits exactly as the legacy byte).
-pub(crate) unsafe fn flat_at(y: i32, x: i32) -> u8 {
+pub(crate) fn flat_at(y: i32, x: i32) -> u8 {
     flat_at_in(&DUNGEON, y, x)
 }
 
@@ -289,17 +288,17 @@ pub(crate) fn flat_at_in(dungeon: &Dungeon, y: i32, x: i32) -> u8 {
 }
 
 /// Trap kind (0-7) at `(y, x)` from the tile map.
-pub(crate) unsafe fn trap_kind_at(y: i32, x: i32) -> TrapType {
+pub(crate) fn trap_kind_at(y: i32, x: i32) -> TrapType {
     with_current_level(|lvl| lvl.map.get(IVec2::new(x, y)).unwrap_or(Tile::Empty).trap())
 }
 
 /// Whether the tile at `(y, x)` is a hidden trap.
-pub(crate) unsafe fn is_trap_cell(y: i32, x: i32) -> bool {
+pub(crate) fn is_trap_cell(y: i32, x: i32) -> bool {
     with_current_level(|lvl| matches!(lvl.map.get(IVec2::new(x, y)), Some(Tile::Trap(_))))
 }
 
 /// Mark `(y, x)` seen (drawn/identified).
-pub(crate) unsafe fn set_seen_at(y: i32, x: i32) {
+pub(crate) fn set_seen_at(y: i32, x: i32) {
     set_seen_at_in(&DUNGEON, y, x);
 }
 
@@ -313,7 +312,7 @@ fn set_seen_at_in(dungeon: &Dungeon, y: i32, x: i32) {
 }
 
 /// Reveal a secret door / wall segment at `(y, x)` (sets the real bit).
-pub(crate) unsafe fn reveal_secret_at(y: i32, x: i32) {
+pub(crate) fn reveal_secret_at(y: i32, x: i32) {
     reveal_secret_at_in(&DUNGEON, y, x);
 }
 
@@ -331,7 +330,7 @@ pub(crate) fn reveal_secret_at_in(dungeon: &Dungeon, y: i32, x: i32) {
 /// Equivalent of the legacy `map_cell_reveal` over the C `places` grid,
 /// operating directly on the `DUNGEON` level: page-mapping reveals hidden doors
 /// as `+`, hidden passages as `#`, and hidden traps as `^`.
-pub(crate) unsafe fn map_cell_reveal(y: i32, x: i32) -> i32 {
+pub(crate) fn map_cell_reveal(y: i32, x: i32) -> i32 {
     let ch = terrain_chat_at(y, x);
     with_current_level_mut(|lvl| {
         let idx = cell_index(y as usize, x as usize);
@@ -395,7 +394,7 @@ fn is_door_or_hidden(ch: u8, flags: u8) -> bool {
 /// Iterates the screen and redraws every cell marked as a passage or a door,
 /// marking it seen. Every glyph comes from [`cell_glyph`]/[`flat_at`] which read
 /// the `DUNGEON` level directly.
-pub unsafe fn add_pass() {
+pub fn add_pass() {
     for y in 1..GameConfig::SCREEN_LINES - 1 {
         for x in 0..GameConfig::SCREEN_COLS {
             let flags = flat_at(y, x);
@@ -433,11 +432,11 @@ pub unsafe fn add_pass() {
 /// look:
 /// This routine actually draws the screen. Called with `wakeup` true to
 /// wake monsters that the hero can now see.
-pub unsafe fn look(wakeup: u8, random: &mut Random, see_floor: &AtomicU8, jump: &AtomicU8, firstmove: &AtomicU8, door_stop: &AtomicU8, runch: &crate::command_dispatch::CommandValue<crate::direction::Direction>, history: &LampHistory) {
+pub fn look(wakeup: u8, random: &mut Random, see_floor: &AtomicU8, jump: &AtomicU8, firstmove: &AtomicU8, door_stop: &AtomicU8, runch: &crate::command_dispatch::CommandValue<crate::direction::Direction>, history: &LampHistory) {
     look_in(&DUNGEON, &UI, wakeup, random, see_floor, jump, firstmove, door_stop, runch, history);
 }
 
-pub(crate) unsafe fn look_in(dungeon: &Dungeon, ui: &UiState, wakeup: u8, random: &mut Random, see_floor: &AtomicU8, jump: &AtomicU8, firstmove: &AtomicU8, door_stop: &AtomicU8, runch: &crate::command_dispatch::CommandValue<crate::direction::Direction>, history: &LampHistory) {
+pub(crate) fn look_in(dungeon: &Dungeon, ui: &UiState, wakeup: u8, random: &mut Random, see_floor: &AtomicU8, jump: &AtomicU8, firstmove: &AtomicU8, door_stop: &AtomicU8, runch: &crate::command_dispatch::CommandValue<crate::direction::Direction>, history: &LampHistory) {
     let mut ch: i32;
     let mut ey: i32;
     let mut ex: i32;
@@ -655,7 +654,7 @@ fn update_lamp_history(history: &LampHistory, hero: IVec2,
 
 /// trip_ch:
 /// Maybe trip on a hallucination — randomize a visible glyph.
-pub unsafe fn trip_ch(y: i32, x: i32, ch: i32, random: &mut Random) -> i32 {
+pub fn trip_ch(y: i32, x: i32, ch: i32, random: &mut Random) -> i32 {
     trip_ch_in(&DUNGEON, y, x, ch, random)
 }
 
@@ -679,7 +678,7 @@ fn trip_ch_in(dungeon: &Dungeon, y: i32, x: i32, ch: i32, random: &mut Random) -
 
 /// erase_lamp:
 /// Clear the highlighted floor cells when a lamp fades in a dark room.
-pub unsafe fn erase_lamp(pos: IVec2, rp: Option<usize>, floor_visible: bool) {
+pub fn erase_lamp(pos: IVec2, rp: Option<usize>, floor_visible: bool) {
     erase_lamp_in(&DUNGEON, &UI, pos, rp, floor_visible);
 }
 
@@ -713,22 +712,22 @@ fn erase_lamp_in(dungeon: &Dungeon, ui: &UiState, pos: IVec2, rp: Option<usize>,
 // ─── Room entry/exit and turning (moved from player.rs) ───────────────────────
 
 #[inline]
-unsafe fn is_upper(ch: u8) -> bool {
+fn is_upper(ch: u8) -> bool {
     (ch as u8).is_ascii_uppercase()
 }
 
 #[inline]
-unsafe fn cchar_at_cursor() -> u8 {
+fn cchar_at_cursor() -> u8 {
     crate::ui::terminal::UI.glyph_at_cursor() as u8
 }
 
 /// enter_room:
 /// Code that is executed whenever the hero appears in a room.
-pub unsafe fn enter_room(cp: IVec2, random: &mut Random) {
+pub fn enter_room(cp: IVec2, random: &mut Random) {
     enter_room_in(&DUNGEON, &UI, cp, random);
 }
 
-pub(crate) unsafe fn enter_room_in(dungeon: &Dungeon, ui: &UiState, cp: IVec2, random: &mut Random) {
+pub(crate) fn enter_room_in(dungeon: &Dungeon, ui: &UiState, cp: IVec2, random: &mut Random) {
     let rp = roomin(cp, dungeon);
     if rp.is_none() {
         return;
@@ -792,11 +791,11 @@ pub(crate) unsafe fn enter_room_in(dungeon: &Dungeon, ui: &UiState, cp: IVec2, r
 
 /// leave_room:
 /// Code for when the hero exits a room.
-pub unsafe fn leave_room(cp: IVec2, random: &mut Random) {
+pub fn leave_room(cp: IVec2, random: &mut Random) {
     leave_room_in(&DUNGEON, &UI, cp, random);
 }
 
-pub(crate) unsafe fn leave_room_in(dungeon: &Dungeon, ui: &UiState, cp: IVec2, random: &mut Random) {
+pub(crate) fn leave_room_in(dungeon: &Dungeon, ui: &UiState, cp: IVec2, random: &mut Random) {
     let rp = dungeon.player.room();
     if rp.is_none() {
         return;
@@ -857,7 +856,7 @@ pub(crate) unsafe fn leave_room_in(dungeon: &Dungeon, ui: &UiState, cp: IVec2, r
 
 /// turnref:
 /// Decide whether to refresh at a passage turning or not.
-pub unsafe fn turnref(jump: &AtomicU8) {
+pub fn turnref(jump: &AtomicU8) {
     turnref_in(&DUNGEON, &UI, jump);
 }
 
@@ -908,9 +907,9 @@ mod tests {
         DUNGEON.set_see_floor(false);
         let floor = IVec2::new(4, 5);
         write_cell_glyph(floor, '.');
-        unsafe { erase_lamp(IVec2::new(5, 5), Some(0), false); }
+        erase_lamp(IVec2::new(5, 5), Some(0), false);
         assert_eq!(screen_glyph_at(floor), '.');
-        unsafe { erase_lamp(IVec2::new(5, 5), Some(0), true); }
+        erase_lamp(IVec2::new(5, 5), Some(0), true);
         assert_eq!(screen_glyph_at(floor), ' ');
         assert!(!DUNGEON.see_floor());
         DUNGEON.with_level_mut(|level| level.rooms = old_rooms);

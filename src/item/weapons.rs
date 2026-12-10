@@ -6,8 +6,7 @@
 //! by wands) are addressed through the item arena's [`ThingId`] handles and
 //! mutated through scoped `with_object`/`with_object_mut` access rather than
 //! raw `*mut Thing` dereferences. Repeat state uses shared `CommandValue` cells
-//! and relaxed atomic counts. Remaining reentrant process flags are passed
-//! explicitly as raw pointers, never borrowed across combat or UI callbacks.
+//! and relaxed atomic counts. Weapon metadata is borrowed from snapshots.
 use crate::command::Command;
 use crate::direction::Direction;
 use crate::dungeon::Dungeon;
@@ -109,7 +108,7 @@ fn hero(dungeon: &Dungeon) -> IVec2 {
 }
 
 #[inline]
-unsafe fn chat(y: i32, x: i32, dungeon: &Dungeon) -> i32 {
+fn chat(y: i32, x: i32, dungeon: &Dungeon) -> i32 {
     cell_glyph(y, x, dungeon) as i32
 }
 
@@ -123,13 +122,11 @@ fn set_damage(dst: &mut [u8; 8], src: &[u8]) {
 
 /// Throws a selected weapon in the provided direction and resolves impact/fall behavior.
 ///
-/// # Safety
-/// State/table pointers must remain valid throughout reentrant combat and UI
-/// calls, without conflicting live references. `weap_info` must contain all ten
-/// weapon entries, including the transient bolt entry.
+/// `weap_info` must contain all ten weapon entries, including the transient
+/// bolt entry.
 /// `quiet` is shared atomically; `max_stats` uses a shared lock without holding
 /// a guard across gameplay helpers.
-pub unsafe fn missile(
+pub fn missile(
     ydelta: i32,
     xdelta: i32,
     has_hit: &std::sync::atomic::AtomicU8,
@@ -162,7 +159,7 @@ pub unsafe fn missile(
     vf_hit: &std::sync::atomic::AtomicI32,
     fight_flush: &std::sync::atomic::AtomicU8,
     monsters: &std::sync::RwLock<[MonsterInfo; 26]>,
-    e_levels: *const [i32; 21],
+    e_levels: &[i32; 21],
     max_stats: &std::sync::RwLock<Stats>,
 ) {
     let Some(id) = get_item_id("throw", ItemFilter::Category(ItemType::WEAPON), dungeon, after, again, l_last_comm, l_last_dir, l_last_pick, last_comm, last_dir, last_pick, mpos, msg_esc, terse, inv_describe, arm_info, pot_info, ring_info, scr_info, weap_info, ws_info).selected() else {
@@ -193,7 +190,7 @@ pub unsafe fn missile(
 }
 
 /// Animates projectile movement until it hits blocking terrain or a door.
-pub unsafe fn do_motion(id: ThingId, ydelta: i32, xdelta: i32, dungeon: &Dungeon, terse: u8) -> IVec2 {
+pub fn do_motion(id: ThingId, ydelta: i32, xdelta: i32, dungeon: &Dungeon, terse: u8) -> IVec2 {
     let mut pos = hero(dungeon);
     let o_type = dungeon.objects
         .with_object(id, |o| o.o_type)
@@ -232,10 +229,7 @@ pub unsafe fn do_motion(id: ThingId, ydelta: i32, xdelta: i32, dungeon: &Dungeon
 }
 
 /// Drops an item near its current position or discards it if no floor slot is available.
-///
-/// # Safety
-/// The weapon metadata pointer must remain valid throughout the call.
-pub unsafe fn fall(
+pub fn fall(
     id: ThingId,
     pr: bool,
     has_hit: &std::sync::atomic::AtomicU8,
@@ -287,7 +281,7 @@ pub unsafe fn fall(
 
 /// Initializes a weapon object with baseline damage, flags, and stack counts.
 /// Stack-group IDs are allocated atomically from the supplied counter.
-pub unsafe fn init_weapon(
+pub fn init_weapon(
     id: ThingId,
     which: i32,
     random: &mut Random,
@@ -299,7 +293,7 @@ pub unsafe fn init_weapon(
 
 /// Initialize a weapon in the supplied arena using the shared template.
 /// Stack-group IDs are allocated atomically from the supplied counter.
-pub(crate) unsafe fn init_weapon_in(
+pub(crate) fn init_weapon_in(
     objects: &ThingArena,
     id: ThingId,
     which: i32,
@@ -335,11 +329,8 @@ pub(crate) unsafe fn init_weapon_in(
 
 /// Resolves thrown-weapon combat against the target tile.
 ///
-/// # Safety
-/// All state/table pointers must remain valid throughout combat, including
-/// reentrant calls, with no conflicting references to mutable state.
 /// `quiet` is shared atomically and may be updated by reentrant helpers.
-pub unsafe fn hit_monster(
+pub fn hit_monster(
     y: i32,
     x: i32,
     id: ThingId,
@@ -353,8 +344,8 @@ pub unsafe fn hit_monster(
     vf_hit: &std::sync::atomic::AtomicI32,
     fight_flush: &std::sync::atomic::AtomicU8,
     monsters: &std::sync::RwLock<[MonsterInfo; 26]>,
-    weap_info: *const [ObjInfo; 10],
-    e_levels: *const [i32; 21],
+    weap_info: &[ObjInfo; 10],
+    e_levels: &[i32; 21],
 ) -> i32 {
     let mp = IVec2 { x, y };
     fight(mp, Some(id), true as u8, random, dungeon, count, quiet, has_hit,
@@ -373,7 +364,7 @@ pub fn num(n1: i32, n2: i32, obj_type: u8) -> String {
 /// Equips a selected weapon after validating curses and item type constraints.
 ///
 /// Updates the supplied turn flag if selection fails.
-pub unsafe fn wield(
+pub fn wield(
     random: &mut Random,
     dungeon: &Dungeon,
     terse: u8,
@@ -435,7 +426,7 @@ pub unsafe fn wield(
 
 /// Chooses a nearby floor/passage cell to drop an item into, returning it (or
 /// `None` when every neighbour is occupied or blocked).
-pub unsafe fn fallpos(pos: IVec2, random: &mut Random, dungeon: &Dungeon) -> Option<IVec2> {
+pub fn fallpos(pos: IVec2, random: &mut Random, dungeon: &Dungeon) -> Option<IVec2> {
     let mut cnt = 0;
     let mut newpos = None;
     for y in (pos.y - 1)..=(pos.y + 1) {
@@ -485,7 +476,7 @@ mod tests {
             ] {
                 let before = counter.load(Ordering::Relaxed);
                 let id = objects.new_item_id();
-                unsafe { init_weapon_in(&objects, id, which, &mut random, counter); }
+                init_weapon_in(&objects, id, which, &mut random, counter);
                 let (grp, count) = objects.with_object(id, |o| (o.o_group, o.o_count)).unwrap();
                 assert_eq!(grp, expected_group);
                 assert!(counts.contains(&count));
@@ -498,12 +489,12 @@ mod tests {
 
     #[test]
     fn thrown_combat_exposes_all_entity_dependencies() {
-        let _: unsafe fn(
+        let _: fn(
             i32, i32, ThingId, &mut Random, &Dungeon,
             &std::sync::atomic::AtomicI32, &std::sync::atomic::AtomicI32,
             &std::sync::atomic::AtomicU8, &std::sync::atomic::AtomicU8,
             &std::sync::atomic::AtomicU8, &std::sync::atomic::AtomicI32, &std::sync::atomic::AtomicU8,
-            &std::sync::RwLock<[MonsterInfo; 26]>, *const [ObjInfo; 10], *const [i32; 21],
+            &std::sync::RwLock<[MonsterInfo; 26]>, &[ObjInfo; 10], &[i32; 21],
         ) -> i32 = hit_monster;
     }
 
@@ -519,7 +510,7 @@ mod tests {
         }));
         dungeon.with_level_mut(|level| level.add_item(item));
 
-        unsafe {
+        {
             assert_eq!(chat(pos.y, pos.x, &dungeon), b':' as i32);
             assert_eq!(chat(pos.y, pos.x, &other), b' ' as i32);
         }

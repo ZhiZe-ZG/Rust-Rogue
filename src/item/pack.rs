@@ -3,14 +3,8 @@
 //! Ported from `src/c/pack.c` to Rust.
 //!
 //! The player's pack is stored as a `Vec` of arena handles ([`ThingId`]) on the
-//! hero [`crate::entity::player::ThingMonster`]; this module threads the stable
-//! raw handles produced by the item arena through the legacy order/stack merge
-//! algorithm of the C original.
-//!
-//! Remaining state pointers must remain valid and writable throughout each call. Callers
-//! must not retain exclusive references to their storage across UI/daemon
-//! reentry. Pack counts use relaxed atomics; letter bitmap locks are held only
-//! for immediate bitmap access, never across gameplay helpers.
+//! hero [`crate::entity::player::ThingMonster`]. Pack counts use relaxed
+//! atomics. Letter bitmap locks are released before calling gameplay helpers.
 //! Repeat command/direction/selection slots use shared `CommandValue` cells;
 //! their locks are released by each `get`/`set` before invoking helpers.
 
@@ -47,33 +41,33 @@ const R_OR_S: i32 = -2;
 const ESCAPE: i32 = 27;
 
 /// Unlink `id` from the current level's floor-item list.
-unsafe fn detach_floor(id: ThingId, dungeon: &Dungeon) {
+fn detach_floor(id: ThingId, dungeon: &Dungeon) {
     dungeon.with_level_mut(|level| level.remove_item(id));
 }
 
 /// Discard the object `id` from the item arena.
-unsafe fn discard_item(id: ThingId, dungeon: &Dungeon) {
+fn discard_item(id: ThingId, dungeon: &Dungeon) {
     let _ = dungeon.objects.remove(id);
 }
 
 /// The player's pack as arena handles, head first.
-pub unsafe fn pack_ptrs(dungeon: &Dungeon) -> Vec<ThingId> {
+pub fn pack_ptrs(dungeon: &Dungeon) -> Vec<ThingId> {
     dungeon.player.pack()
 }
 
-unsafe fn hero_coord(dungeon: &Dungeon) -> IVec2 {
+fn hero_coord(dungeon: &Dungeon) -> IVec2 {
     dungeon.player.pos()
 }
 
-unsafe fn proom(dungeon: &Dungeon) -> Option<usize> {
+fn proom(dungeon: &Dungeon) -> Option<usize> {
     dungeon.player.room()
 }
 
-unsafe fn player_has(flag: MonsterFlags, dungeon: &Dungeon) -> bool {
+fn player_has(flag: MonsterFlags, dungeon: &Dungeon) -> bool {
     dungeon.player.has_flag(flag)
 }
 
-unsafe fn floor_char_for_room(dungeon: &Dungeon) -> u8 {
+fn floor_char_for_room(dungeon: &Dungeon) -> u8 {
     if dungeon.with_level(|level| level.room_gone(proom(dungeon))) {
         PASSAGE
     } else if show_floor(dungeon.see_floor()) {
@@ -94,7 +88,7 @@ fn floor_item(dungeon: &Dungeon) -> Option<ThingId> {
 
 /// Pointer-free core of `add_pack`: `item` is `None` when picking up the
 /// object on the hero's floor cell.
-pub unsafe fn add_pack_id(
+pub fn add_pack_id(
     mut item: Option<ThingId>,
     silent: bool,
     dungeon: &Dungeon,
@@ -301,7 +295,7 @@ mod tests {
         }));
         dungeon.with_level_mut(|level| level.add_item(item));
 
-        unsafe {
+        {
             assert_eq!(floor_at(&dungeon), b':');
             assert_eq!(floor_at(&other), b' ');
         }
@@ -311,7 +305,7 @@ mod tests {
     fn pack_letters_only_update_the_supplied_bitmap() {
         let used = Mutex::new([0; 26]);
         let other = Mutex::new([0; 26]);
-        unsafe {
+        {
             assert_eq!(pack_char(&other), b'a');
             for letter in b'a'..=b'z' {
                 assert_eq!(pack_char(&used), letter);
@@ -334,7 +328,7 @@ mod tests {
             panic!("poison bitmap");
         });
         assert!(used.is_poisoned());
-        unsafe {
+        {
             assert_eq!(pack_char(&used), b'b');
         }
 
@@ -347,7 +341,7 @@ mod tests {
         dungeon.player.set_pack(vec![id]);
         let inpack = AtomicI32::new(1);
         let last_pick = crate::command_dispatch::CommandValue::new(Some(id));
-        unsafe {
+        {
             assert_eq!(leave_pack_id(id, false, false, &dungeon, &inpack, &last_pick, &used), Some(id));
         }
         assert_eq!(inpack.load(Ordering::Relaxed), 0);
@@ -374,7 +368,7 @@ mod tests {
             }));
             dungeon.player.set_pack(vec![id]);
             inpack.store(1, Ordering::Relaxed);
-            unsafe {
+            {
                 assert_eq!(leave_pack_id(id, false, false, &dungeon, &inpack, &last_pick, &used), Some(id));
             }
             assert_eq!(inpack.load(Ordering::Relaxed), 0);
@@ -404,7 +398,7 @@ mod tests {
         let used = Mutex::new([0; 26]);
         used.lock().unwrap()[0] = 1;
         let last_pick = crate::command_dispatch::CommandValue::new(None);
-        unsafe {
+        {
             add_pack_id(Some(incoming), true, &dungeon, &inpack, &used, 0, true, &[], &[], &[], &[], &[], &[]);
             assert_eq!(inpack.load(Ordering::Relaxed), MAXPACK);
             assert_eq!(dungeon.player.pack(), vec![stack]);
@@ -435,7 +429,7 @@ mod tests {
             ..ThingObject::default()
         }));
         let msg_esc = std::sync::atomic::AtomicU8::new(0);
-        unsafe {
+        {
             assert_eq!(inventory(&[food], ItemFilter::Any, &dungeon, &msg_esc, 0, true,
                 &[], &[], &[], &[], &[], &[]), 1);
             assert_eq!(inventory(&[food], ItemFilter::Category(ItemType::WEAPON), &dungeon,
@@ -470,7 +464,7 @@ mod tests {
         let other_pick = crate::command_dispatch::CommandValue::new(None::<ThingId>);
         let saved_command = Command::Drop;
         let saved_direction = Direction::North;
-        unsafe {
+        {
             reset_last(saved_command, saved_direction, Some(id), &command, &direction, &pick);
         }
         assert_eq!(command.get(), saved_command);
@@ -480,7 +474,7 @@ mod tests {
         assert_eq!(other_direction.get(), Direction::None);
         assert_eq!(other_pick.get(), None);
 
-        unsafe {
+        {
             reset_last(Command::Inventory, Direction::None, None, &command, &direction, &pick);
         }
         assert_eq!(command.get(), Command::Inventory);
@@ -504,7 +498,7 @@ mod tests {
         let pack_used = Mutex::new([0; 26]);
         pack_used.lock().unwrap()[2] = 1;
 
-        unsafe {
+        {
             let split = leave_pack_id(id, true, false, &dungeon, &inpack, &last_pick, &pack_used).unwrap();
             assert_ne!(split, id);
             assert_eq!(dungeon.objects.with_object(split, |o| o.o_count), Some(1));
@@ -530,7 +524,7 @@ mod tests {
 
     #[test]
     fn pickup_transfers_floor_items_and_merges_only_distinct_objects() {
-        unsafe {
+        {
             let dungeon = Dungeon::empty();
             let inpack = AtomicI32::new(0);
             let pack_used = Mutex::new([0; 26]);
@@ -587,7 +581,7 @@ mod tests {
 }
 
 /// Pointer-free core of `pack_room`: returns whether the object fits.
-pub unsafe fn pack_room_id(
+pub fn pack_room_id(
     from_floor: bool,
     id: ThingId,
     dungeon: &Dungeon,
@@ -634,7 +628,7 @@ pub unsafe fn pack_room_id(
 /// the handle to use for the departed object: the original `id` when the whole
 /// stack leaves the pack, or a freshly allocated copy carrying one item when a
 /// stack of more than one is being split (`newobj`).
-pub unsafe fn leave_pack_id(
+pub fn leave_pack_id(
     id: ThingId,
     newobj: bool,
     all: bool,
@@ -672,7 +666,7 @@ pub unsafe fn leave_pack_id(
     }
 }
 
-pub unsafe fn pack_char(pack_used: &Mutex<[u8; 26]>) -> u8 {
+pub fn pack_char(pack_used: &Mutex<[u8; 26]>) -> u8 {
     let mut used = pack_used.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     for i in 0..26 {
         if used[i] == 0 {
@@ -683,7 +677,7 @@ pub unsafe fn pack_char(pack_used: &Mutex<[u8; 26]>) -> u8 {
     b'a' as u8
 }
 
-pub unsafe fn inventory(
+pub fn inventory(
     items: &[ThingId],
     filter: ItemFilter,
     dungeon: &Dungeon,
@@ -739,7 +733,7 @@ pub unsafe fn inventory(
     count
 }
 
-pub unsafe fn pick_up(
+pub fn pick_up(
     ch: u8,
     dungeon: &Dungeon,
     inpack: &AtomicI32,
@@ -803,7 +797,7 @@ impl ItemSelection {
 }
 
 /// Resolve selection without a shared inventory-count side channel.
-pub unsafe fn get_item_id(
+pub fn get_item_id(
     purpose: &str,
     filter: ItemFilter,
     dungeon: &Dungeon,
@@ -879,7 +873,7 @@ pub unsafe fn get_item_id(
 }
 
 /// Adds gold atomically before drawing or invoking reentrant message helpers.
-pub unsafe fn money(value: i32, dungeon: &Dungeon, purse: &std::sync::atomic::AtomicI32, terse: u8) {
+pub fn money(value: i32, dungeon: &Dungeon, purse: &std::sync::atomic::AtomicI32, terse: u8) {
     purse.fetch_add(value, std::sync::atomic::Ordering::Relaxed);
     // The gold object was discarded, so the terrain glyph shows via draw.
     crate::draw::write_cell_glyph(hero_coord(dungeon), floor_char_for_room(dungeon) as char);
@@ -891,11 +885,11 @@ pub unsafe fn money(value: i32, dungeon: &Dungeon, purse: &std::sync::atomic::At
     }
 }
 
-pub unsafe fn floor_ch(dungeon: &Dungeon) -> u8 {
+pub fn floor_ch(dungeon: &Dungeon) -> u8 {
     floor_char_for_room(dungeon)
 }
 
-pub unsafe fn floor_at(dungeon: &Dungeon) -> u8 {
+pub fn floor_at(dungeon: &Dungeon) -> u8 {
     let ch = crate::entity::player::cell_glyph(hero_coord(dungeon).y, hero_coord(dungeon).x, dungeon);
     if ch == FLOOR {
         floor_char_for_room(dungeon)
@@ -904,7 +898,7 @@ pub unsafe fn floor_at(dungeon: &Dungeon) -> u8 {
     }
 }
 
-pub unsafe fn reset_last(
+pub fn reset_last(
     l_last_comm: Command,
     l_last_dir: Direction,
     l_last_pick: Option<ThingId>,
@@ -918,7 +912,7 @@ pub unsafe fn reset_last(
 }
 
 /// Pointer-free core of `move_msg`: works on an arena handle.
-pub unsafe fn move_msg_id(
+pub fn move_msg_id(
     id: ThingId,
     dungeon: &Dungeon,
     terse: u8,
@@ -936,7 +930,7 @@ pub unsafe fn move_msg_id(
     msg_str(&format!("moved onto {}", inv_name_id(id, true, dungeon, inv_describe, arm_info, pot_info, ring_info, scr_info, weap_info, ws_info)));
 }
 
-pub unsafe fn picky_inven(
+pub fn picky_inven(
     dungeon: &Dungeon,
     mpos: &std::sync::atomic::AtomicI32,
     terse: u8,
@@ -978,7 +972,7 @@ pub unsafe fn picky_inven(
     }
 }
 
-unsafe fn pick_up_char(
+fn pick_up_char(
     ch: u8,
     dungeon: &Dungeon,
     inpack: &AtomicI32,

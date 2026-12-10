@@ -19,7 +19,7 @@ use super::Dungeon;
 
 impl Dungeon {
     /// Reset the live level in preparation for a fresh generation pass.
-    unsafe fn reset_level(&self) {
+    fn reset_level(&self) {
         let depth = self.with_level_mut(|current| current.reset_for_new_level());
 
         self.player.remove_flag(MonsterFlags::HELD);
@@ -29,7 +29,7 @@ impl Dungeon {
     }
 
     /// Free the monsters and floor items of the previous level.
-    unsafe fn clear_previous_level_items(&self) {
+    fn clear_previous_level_items(&self) {
         for id in self.monster_list.ids() {
             crate::entity::player::free_pack_id(id, self);
         }
@@ -38,7 +38,7 @@ impl Dungeon {
     }
 
     /// Wake monsters in a room when it becomes visible.
-    pub unsafe fn door_open(&self, room: Option<usize>, random: &mut Random) {
+    pub fn door_open(&self, room: Option<usize>, random: &mut Random) {
         if game::room_gone(room) {
             return;
         }
@@ -65,11 +65,11 @@ impl Dungeon {
     }
 
     /// Build and populate a fresh dungeon level at the current depth.
-    pub unsafe fn new_level(&self) {
+    pub fn new_level(&self) {
         self.new_level_with_random(&mut self.random.lock().unwrap());
     }
 
-    pub(crate) unsafe fn new_level_with_random(&self, random: &mut Random) {
+    pub(crate) fn new_level_with_random(&self, random: &mut Random) {
         self.reset_level();
         self.clear_previous_level_items();
 
@@ -98,7 +98,7 @@ mod tests {
         first.player.add_flag(MonsterFlags::BLIND);
         second.player.add_flag(MonsterFlags::HELD);
 
-        unsafe { first.reset_level() };
+        first.reset_level();
 
         assert!(!first.player.has_flag(MonsterFlags::HELD));
         assert!(first.player.has_flag(MonsterFlags::BLIND));

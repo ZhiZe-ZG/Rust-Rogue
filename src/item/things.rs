@@ -3,9 +3,7 @@
 //! Ported from `src/c/things.c` to Rust.
 //!
 //! Repeat state uses shared `CommandValue` cells with no lock across helpers.
-//! Remaining state pointers must remain valid and writable throughout each call, without
-//! exclusive references overlapping reentrant UI/daemon access. Metadata slices
-//! must include every indexed kind and must not be mutated during the call.
+//! Naming and inventory helpers use read-only metadata slices.
 use crate::command::Command;
 use crate::direction::Direction;
 use crate::dungeon::Dungeon;
@@ -46,7 +44,7 @@ fn starts_with_article(name: &str) -> &'static str {
 }
 
 #[inline]
-unsafe fn item_name(
+fn item_name(
     typ: ItemType,
     which: i32,
     arm_info: &[ObjInfo],
@@ -70,7 +68,7 @@ unsafe fn item_name(
     }
 }
 
-unsafe fn copy_to_prbuf(text: &str) -> String {
+fn copy_to_prbuf(text: &str) -> String {
     text.to_owned()
 }
 
@@ -103,7 +101,7 @@ fn pick_one(info: &[ObjInfo], nitems: usize, random: &mut Random) -> i32 {
 }
 
 /// Pointer-free version of [`inv_name`]; works on an arena [`ThingId`].
-pub unsafe fn inv_name_id(
+pub fn inv_name_id(
     id: ThingId,
     drop: bool,
     dungeon: &Dungeon,
@@ -208,10 +206,9 @@ pub unsafe fn inv_name_id(
 
 /// Pointer-free version of `dropcheck`: works on an arena [`ThingId`].
 ///
-/// # Safety
 /// `max_stats` uses a shared lock. No guard is held across reentrant helpers;
 /// strength updates acquire a brief write lock after other gameplay calls.
-pub unsafe fn dropcheck_id(
+pub fn dropcheck_id(
     id: ThingId,
     random: &mut Random,
     dungeon: &Dungeon,
@@ -253,7 +250,7 @@ pub unsafe fn dropcheck_id(
 }
 
 /// Allocate and initialize a random object, returning its arena handle.
-pub unsafe fn new_thing_id(
+pub fn new_thing_id(
     random: &mut Random,
     dungeon: &Dungeon,
     things: &[ObjInfo],
@@ -270,7 +267,7 @@ pub unsafe fn new_thing_id(
 }
 
 /// Allocate and initialize a random object in the supplied dungeon.
-pub(crate) unsafe fn new_thing_in(
+pub(crate) fn new_thing_in(
     dungeon: &Dungeon,
     random: &mut Random,
     things: &[ObjInfo],
@@ -402,7 +399,7 @@ pub(crate) unsafe fn new_thing_in(
     cur_id
 }
 
-pub unsafe fn drop(
+pub fn drop(
     random: &mut Random,
     dungeon: &Dungeon,
     after: &std::sync::atomic::AtomicU8,
@@ -440,7 +437,7 @@ pub unsafe fn drop(
 
 /// Formats a single `%s` substitution from `fmt` and `arg` and hands the
 /// result to `msg_str`, mirroring the legacy `add_line` helper.
-pub unsafe fn add_line(fmt: &str, arg: &str) -> u8 {
+pub fn add_line(fmt: &str, arg: &str) -> u8 {
     let text = match fmt.find("%s") {
         Some(idx) => format!("{}{}{}", &fmt[..idx], arg, &fmt[idx + 2..]),
         None => fmt.to_string(),
@@ -449,7 +446,7 @@ pub unsafe fn add_line(fmt: &str, arg: &str) -> u8 {
     0
 }
 
-unsafe fn nothing(_type: u8) -> String {
+fn nothing(_type: u8) -> String {
     copy_to_prbuf("Nothing found")
 }
 
@@ -477,7 +474,7 @@ mod tests {
 
     #[test]
     fn equipment_checks_expose_the_strength_dependency() {
-        let _: unsafe fn(ThingId, &mut Random, &Dungeon, &std::sync::RwLock<Stats>) -> bool = dropcheck_id;
+        let _: fn(ThingId, &mut Random, &Dungeon, &std::sync::RwLock<Stats>) -> bool = dropcheck_id;
     }
 
     #[test]
@@ -498,7 +495,7 @@ mod tests {
             oi_know: true,
         }];
 
-        unsafe {
+        {
             assert_eq!(
                 inv_name_id(weapon, false, &dungeon, true, &[], &[], &[], &[], &weap_info, &[]),
                 "A test blade (weapon in hand)"

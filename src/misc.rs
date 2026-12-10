@@ -67,7 +67,7 @@ fn first_is_vowel(s: &str) -> bool {
 
 /// show_floor:
 /// Returns whether the floor of the player's room should be displayed.
-pub unsafe fn show_floor(see_floor: bool) -> bool {
+pub fn show_floor(see_floor: bool) -> bool {
     let player_room = DUNGEON.player.room();
     if crate::game::room_dark(player_room)
         && !crate::game::room_gone(player_room)
@@ -91,7 +91,7 @@ pub(crate) fn find_obj_id_in(dungeon: &crate::dungeon::Dungeon, y: i32, x: i32) 
     })
 }
 
-pub unsafe fn eat() {
+pub fn eat() {
     // Selection may reenter UI/daemons; borrow only local metadata snapshots.
     let arm_info = DUNGEON.arm_info.read().unwrap().clone();
     let pot_info = DUNGEON.pot_info.read().unwrap().clone();
@@ -175,7 +175,7 @@ pub unsafe fn eat() {
     );
 }
 
-pub unsafe fn check_level(random: &mut Random) {
+pub fn check_level(random: &mut Random) {
     let experience = DUNGEON.player.stats().experience;
     let mut i: i32 = 0;
     while e_levels[i as usize] != 0 {
@@ -197,7 +197,7 @@ pub unsafe fn check_level(random: &mut Random) {
     }
 }
 
-pub unsafe fn chg_str(amt: i32) {
+pub fn chg_str(amt: i32) {
     if amt == 0 {
         return;
     }
@@ -235,7 +235,7 @@ pub fn add_str(sp: &mut u32, amt: i32) {
     }
 }
 
-pub unsafe fn add_haste(potion: bool, random: &mut Random, no_command: &std::sync::atomic::AtomicI32) -> bool {
+pub fn add_haste(potion: bool, random: &mut Random, no_command: &std::sync::atomic::AtomicI32) -> bool {
     if player_has(MonsterFlags::HASTE) {
         crate::command_dispatch::add_disabled_turns(no_command, random.rnd(8));
         DUNGEON.player.remove_flag(MonsterFlags::RUN | MonsterFlags::HASTE);
@@ -256,7 +256,7 @@ pub unsafe fn add_haste(potion: bool, random: &mut Random, no_command: &std::syn
     true
 }
 
-pub unsafe fn aggravate(random: &mut Random) {
+pub fn aggravate(random: &mut Random) {
     for id in DUNGEON.monster_list.ids() {
         if let Some(pos) = DUNGEON.monster_list
             .with(id, |t| match t {
@@ -279,7 +279,7 @@ pub fn is_current_id(id: crate::item::arena::ThingId) -> bool {
         || eq.left_ring_id() == Some(id)
         || eq.right_ring_id() == Some(id)
     {
-        unsafe {
+        {
             if terse == 0 {
                 addmsg_str("That's already ");
             }
@@ -290,7 +290,7 @@ pub fn is_current_id(id: crate::item::arena::ThingId) -> bool {
     false
 }
 
-pub unsafe fn get_dir(command_state: &crate::command_dispatch::CommandState) -> Option<crate::direction::DirectionChoice> {
+pub fn get_dir(command_state: &crate::command_dispatch::CommandState) -> Option<crate::direction::DirectionChoice> {
     let direction = if let Some(direction) = command_state.repeated_direction() {
         direction
     } else {
@@ -360,7 +360,7 @@ mod direction_choice_tests {
         let original_actions = DUNGEON.scheduler.snapshot();
         let original_between = DUNGEON.scheduler.between();
         let original_disabled = DUNGEON.command_state.no_command.load(Ordering::Relaxed);
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let supplied = AtomicI32::new(-3);
             DUNGEON.scheduler.restore(&[]);
             DUNGEON.command_state.no_command.store(27, Ordering::Relaxed);
@@ -413,7 +413,7 @@ mod direction_choice_tests {
     }
 }
 
-pub unsafe fn sign(nm: i32) -> i32 {
+pub fn sign(nm: i32) -> i32 {
     if nm < 0 {
         -1
     } else if nm > 0 {
@@ -423,11 +423,11 @@ pub unsafe fn sign(nm: i32) -> i32 {
     }
 }
 
-pub unsafe fn spread(nm: i32, random: &mut Random) -> i32 {
+pub fn spread(nm: i32, random: &mut Random) -> i32 {
     nm - nm / 20 + random.rnd(nm / 10)
 }
 
-pub unsafe fn call_it(info: &mut ObjInfo) {
+pub fn call_it(info: &mut ObjInfo) {
     if info.oi_know {
         info.oi_guess = None;
     } else if info.oi_guess.is_none() {
@@ -442,7 +442,7 @@ pub unsafe fn call_it(info: &mut ObjInfo) {
     }
 }
 
-pub unsafe fn rnd_thing(random: &mut Random) -> u8 {
+pub fn rnd_thing(random: &mut Random) -> u8 {
     let thing_list = [
         POTION, SCROLL, RING, STICK, FOOD, WEAPON, ARMOR, STAIRS, GOLD, AMULET,
     ];

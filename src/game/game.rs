@@ -51,13 +51,13 @@ pub fn clear_monster(y: i32, x: i32) {
 }
 
 /// Clear every cell's monster pointer for a fresh level.
-pub unsafe fn clear_level() {
+pub fn clear_level() {
     DUNGEON.monster_map.clear();
 }
 
 /// Whether the cell at `(y, x)` can be entered: no monster stands there and the
 /// terrain tile is walkable.
-pub unsafe fn cell_is_walkable(y: i32, x: i32) -> bool {
+pub fn cell_is_walkable(y: i32, x: i32) -> bool {
     if monster_here(y, x) {
         return false;
     }
@@ -65,13 +65,13 @@ pub unsafe fn cell_is_walkable(y: i32, x: i32) -> bool {
 }
 
 /// The tile at `(y, x)`, defaulting to [`Tile::Empty`] outside the map.
-pub unsafe fn tile_at(y: i32, x: i32) -> Tile {
+pub fn tile_at(y: i32, x: i32) -> Tile {
     with_current_level(|level| level.tile_at(y as usize, x as usize))
 }
 
 /// Whether `(y, x)` is a door: an ordinary door, or a hidden door that has been
 /// revealed.
-pub unsafe fn is_door_at(y: i32, x: i32) -> bool {
+pub fn is_door_at(y: i32, x: i32) -> bool {
     with_current_level(|level| level.is_door_at(y as usize, x as usize))
 }
 

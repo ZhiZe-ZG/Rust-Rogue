@@ -35,7 +35,7 @@ impl Dungeon {
     }
 
     /// Allocate a floor object at `pos` and link it into the level's item list.
-    unsafe fn spawn_object_at(&self, pos: IVec2, random: &mut Random) -> ThingId {
+    fn spawn_object_at(&self, pos: IVec2, random: &mut Random) -> ThingId {
         use crate::game::globals;
 
         // Keep metadata independent of globals during item/helper reentry.
@@ -66,7 +66,7 @@ impl Dungeon {
     }
 
     /// Fill one treasure room with `MIN..MAX` objects and monsters.
-    unsafe fn treas_room(&self, random: &mut Random) {
+    fn treas_room(&self, random: &mut Random) {
         let idx = self.with_level(|current| current.rnd_room(random));
         let mut spots = self.with_level(|current| {
             let room = &current.rooms[idx];
@@ -142,7 +142,7 @@ impl Dungeon {
     ///
     /// Each room may hold a gold stash (value `rnd(50 + 10*level) + 2`) and has
     /// a chance of a monster guarding it (higher when the room has gold).
-    unsafe fn place_room_contents(&self, random: &mut Random) {
+    fn place_room_contents(&self, random: &mut Random) {
         let level = self.current_depth();
         let max_level = self.max_depth();
         let has_amulet = self.has_amulet();
@@ -208,7 +208,7 @@ impl Dungeon {
 
     /// Put potions and scrolls (and, deep enough, the Amulet of Yendor) on this
     /// level.
-    unsafe fn put_things(&self, random: &mut Random) {
+    fn put_things(&self, random: &mut Random) {
         let level = self.current_depth();
 
         // Once you have found the amulet, the only way to get new stuff is
@@ -254,7 +254,7 @@ impl Dungeon {
     }
 
     /// Scatter traps (scaled by depth) on floor cells.
-    unsafe fn place_traps(&self, random: &mut Random) {
+    fn place_traps(&self, random: &mut Random) {
         let level = self.current_depth();
 
         if random.rnd(10) >= level
@@ -295,7 +295,7 @@ impl Dungeon {
     }
 
     /// Place the down staircase on a floor cell.
-    unsafe fn place_stairs(&self, random: &mut Random) {
+    fn place_stairs(&self, random: &mut Random) {
         let stairs = self.find_floor(None, 0, false, random).unwrap_or(IVec2::ZERO);
         // The staircase is a tile in the level map; it renders `%` via draw.
         self.with_level_mut(|current| {
@@ -306,7 +306,7 @@ impl Dungeon {
     }
 
     /// Link every monster on the level to the room its position falls in.
-    unsafe fn link_monsters_to_rooms(&self) {
+    fn link_monsters_to_rooms(&self) {
         let ids = self.monster_list.ids();
         for id in ids {
             self.monster_list.with_mut(id, |t| {
@@ -328,7 +328,7 @@ impl Dungeon {
     /// the hero.
     ///
     /// Called by [`Dungeon::new_level`] after the map is generated.
-    pub(crate) unsafe fn populate_level(&self, random: &mut Random) {
+    pub(crate) fn populate_level(&self, random: &mut Random) {
         self.place_room_contents(random);
         self.put_things(random); /* Place objects (if any) */
         self.place_traps(random);

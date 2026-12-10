@@ -2,9 +2,7 @@
 //!
 //! Ported from `src/c/monsters.c` to Rust.
 //!
-//! Raw table pointers must remain valid and initialized throughout each call,
-//! including reentrant helpers; callers serialize access and avoid conflicting
-//! live references. Tables passed onward by reference are snapshotted first.
+//! Copy monster metadata out of its lock before accessing actors or items.
 use crate::config::GameConfig;
 use crate::daemon::{fuse, lengthen, Daemon};
 use crate::entity::chase::{dist, roomin, runto};
@@ -218,7 +216,7 @@ fn iswearing(which: RingType, dungeon: &Dungeon) -> bool {
 }
 
 /// Picks an appropriate monster kind for the current depth.
-pub unsafe fn randmonster(wander: bool, random: &mut Random, dungeon: &Dungeon) -> MonsterType {
+pub fn randmonster(wander: bool, random: &mut Random, dungeon: &Dungeon) -> MonsterType {
     let level = dungeon.current_depth();
     loop {
         let mut d = level + (random.rnd(10) - 6);
@@ -240,7 +238,7 @@ pub unsafe fn randmonster(wander: bool, random: &mut Random, dungeon: &Dungeon) 
 }
 
 /// Initializes the already-spawned monster `id` and places it on the map.
-pub unsafe fn new_monster_id(
+pub fn new_monster_id(
     id: MonsterId, monster_type: MonsterType, cp: IVec2, random: &mut Random,
     dungeon: &Dungeon, monsters: &std::sync::RwLock<[MonsterInfo; 26]>,
 ) {
@@ -316,7 +314,7 @@ fn exp_add_for(level: i32, max_hp: i32) -> i32 {
 }
 
 /// Spawns a wandering monster in a different room and sets it running toward the hero.
-pub unsafe fn wanderer(
+pub fn wanderer(
     random: &mut Random, dungeon: &Dungeon,
     monsters: &std::sync::RwLock<[MonsterInfo; 26]>, wizard: bool,
 ) {
@@ -364,7 +362,7 @@ pub unsafe fn wanderer(
 }
 
 /// Wakes and updates an adjacent monster's pursuit behavior and special gaze logic.
-pub unsafe fn wake_monster(
+pub fn wake_monster(
     y: i32, x: i32, random: &mut Random, dungeon: &Dungeon,
     monsters: &std::sync::RwLock<[MonsterInfo; 26]>,
 ) -> Option<MonsterId> {
@@ -449,19 +447,19 @@ pub unsafe fn wake_monster(
 }
 
 /// Potentially gives a monster a carried item based on depth and monster carry chance.
-pub unsafe fn give_pack_id(
+pub fn give_pack_id(
     id: MonsterId,
     random: &mut Random,
     dungeon: &Dungeon,
     monsters: &std::sync::RwLock<[MonsterInfo; 26]>,
-    things: *const [ObjInfo; 7],
-    arm_info: *const [ObjInfo; 8],
-    pot_info: *const [ObjInfo; 14],
-    ring_info: *const [ObjInfo; 14],
-    scr_info: *const [ObjInfo; 18],
-    weap_info: *const [ObjInfo; 10],
-    ws_info: *const [ObjInfo; 14],
-    a_class: *const [i32; 8],
+    things: &[ObjInfo; 7],
+    arm_info: &[ObjInfo; 8],
+    pot_info: &[ObjInfo; 14],
+    ring_info: &[ObjInfo; 14],
+    scr_info: &[ObjInfo; 18],
+    weap_info: &[ObjInfo; 10],
+    ws_info: &[ObjInfo; 14],
+    a_class: &[i32; 8],
     group: &std::sync::atomic::AtomicI32,
 ) {
     let kind = dungeon.monster_list
@@ -474,14 +472,13 @@ pub unsafe fn give_pack_id(
     if dungeon.current_depth() >= dungeon.max_depth()
         && random.rnd(100) < carry
     {
-        let things = (*things).clone();
-        let arm_info = (*arm_info).clone();
-        let pot_info = (*pot_info).clone();
-        let ring_info = (*ring_info).clone();
-        let scr_info = (*scr_info).clone();
-        let weap_info = (*weap_info).clone();
-        let ws_info = (*ws_info).clone();
-        let a_class = *a_class;
+        let things = things.clone();
+        let arm_info = arm_info.clone();
+        let pot_info = pot_info.clone();
+        let ring_info = ring_info.clone();
+        let scr_info = scr_info.clone();
+        let weap_info = weap_info.clone();
+        let ws_info = ws_info.clone();
         let item = new_thing_id(
             random,
             dungeon,
@@ -492,7 +489,7 @@ pub unsafe fn give_pack_id(
             &scr_info,
             &weap_info,
             &ws_info,
-            &a_class,
+            a_class,
             group,
         );
         dungeon.monster_list.with_mut(id, |t| {
@@ -528,7 +525,7 @@ fn save_throw_for_level(which: i32, level: i32, random: &mut Random) -> i32 {
 }
 
 /// Rolls the hero's saving throw, applying ring of protection magic adjustment.
-pub unsafe fn save(which: i32, random: &mut Random, dungeon: &Dungeon) -> i32 {
+pub fn save(which: i32, random: &mut Random, dungeon: &Dungeon) -> i32 {
     let mut adj = which;
     if which == VS_MAGIC {
         // Ring of protection lowers the save magic number by its `o_arm`.

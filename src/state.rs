@@ -914,7 +914,7 @@ mod tests {
     #[test]
     fn action_disable_snapshot_round_trips_exact_signed_values() {
         use super::*;
-        unsafe {
+        {
             let original = build_snapshot(&DUNGEON, &UI);
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 for (no_move, no_command) in [(0, 0), (2, 7), (-1, -9),
@@ -945,7 +945,7 @@ mod tests {
     #[test]
     fn owned_run_control_preserves_live_snapshot_fields_and_direction_tokens() {
         use super::*;
-        unsafe {
+        {
             let original = build_snapshot(&DUNGEON, &UI);
             for enabled in [true, false] {
                 for (token, direction) in [("None", Direction::None), ("West", Direction::West),
@@ -970,7 +970,7 @@ mod tests {
     #[test]
     fn lifecycle_paths_and_version_remain_live_saved_metadata() {
         use super::*;
-        unsafe {
+        {
             let original = build_snapshot(&DUNGEON, &UI);
             for (home, file, release) in [("/custom/", "custom.save", "custom-version"), ("", "", "")] {
                 let mut saved = build_snapshot(&DUNGEON, &UI);
@@ -996,7 +996,7 @@ mod tests {
     #[test]
     fn all_eight_owned_fields_are_live_saved_and_restored() {
         use super::*;
-        unsafe {
+        {
             let original = build_snapshot(&DUNGEON, &UI);
             for enabled in [true, false] {
                 DUNGEON.set_fight_flush(enabled);
@@ -1244,7 +1244,7 @@ mod tests {
 
     #[test]
     fn legacy_scratch_overrides_are_ignored_but_move_on_is_restored() {
-        unsafe {
+        {
             // Restore the complete original snapshot after exercising the
             // compatibility boundary, rather than leaving state for other tests.
             let original = build_snapshot(&DUNGEON, &UI);

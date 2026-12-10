@@ -27,7 +27,7 @@ const EMPTY: i32 = 0;
 const DAEMON: i32 = -1;
 const MAXDAEMONS: usize = 20;
 
-pub(crate) unsafe fn render_current_level_in(dungeon: &Dungeon, ui: &UiState, random: &mut Random) {
+pub(crate) fn render_current_level_in(dungeon: &Dungeon, ui: &UiState, random: &mut Random) {
     let generation = dungeon.with_level(|level| level.generation());
     if ui.level_needs_render(generation) {
         ui.clear();
@@ -70,16 +70,12 @@ pub enum Daemon {
 impl Daemon {
     /// Execute the callback with the slot's stored `d_arg` value.
     ///
-    /// # Safety
-    ///
-    /// Every callback mutates process-wide game state through the global owners
-    /// (`DUNGEON.player`, `DUNGEON.monster_list`, `DUNGEON`, ...); the game is
-    /// single-threaded, so callers must not invoke this concurrently.
-    pub unsafe fn run(self, arg: i32, random: &mut Random) {
+    /// This entry point uses the default terminal session.
+    pub fn run(self, arg: i32, random: &mut Random) {
         self.run_in(&DUNGEON, &UI, arg, random);
     }
 
-    pub(crate) unsafe fn run_in(self, dungeon: &Dungeon, ui: &UiState, arg: i32, random: &mut Random) {
+    pub(crate) fn run_in(self, dungeon: &Dungeon, ui: &UiState, arg: i32, random: &mut Random) {
         match self {
             Daemon::Rollwand => crate::daemons::rollwand_in(dungeon, random),
             Daemon::Doctor => crate::daemons::doctor_in(dungeon, random),
@@ -343,69 +339,48 @@ impl Default for Scheduler {
 
 /// Start a daemon: inserts `func` as a daemon (`d_time == DAEMON`, i.e. runs
 /// every turn).
-///
-/// # Safety
-/// Preserves the legacy unsafe API; scheduling itself is synchronized.
-pub unsafe fn start_daemon(func: Daemon, arg: i32, typ: i32) {
+pub fn start_daemon(func: Daemon, arg: i32, typ: i32) {
     crate::dungeon::DUNGEON.scheduler.start_daemon(func, arg, typ);
 }
 
 /// Remove a daemon/fuse from the table by callback tag.
-///
-/// # Safety
-/// Preserves the legacy unsafe API; scheduling itself is synchronized.
-pub unsafe fn kill_daemon(func: Daemon) {
+pub fn kill_daemon(func: Daemon) {
     crate::dungeon::DUNGEON.scheduler.kill_daemon(func);
 }
 
 /// Run all active daemons whose `d_type` matches `flag`.
 ///
 /// Daemons are entries with `d_time == DAEMON`.
-///
-/// # Safety
-/// Runs game-state callbacks; single-threaded use only.
-pub unsafe fn do_daemons(flag: i32, random: &mut Random) {
+pub fn do_daemons(flag: i32, random: &mut Random) {
     run_daemons_in(&DUNGEON, &UI, flag, random);
 }
 
-pub(crate) unsafe fn run_daemons_in(dungeon: &Dungeon, ui: &UiState, flag: i32, random: &mut Random) {
+pub(crate) fn run_daemons_in(dungeon: &Dungeon, ui: &UiState, flag: i32, random: &mut Random) {
     dungeon.scheduler.run_daemons_with(flag, |f, arg| f.run_in(dungeon, ui, arg, random));
 }
 
 /// Light a fuse: inserts `func` with a countdown of `time` turns.
-///
-/// # Safety
-/// Preserves the legacy unsafe API; scheduling itself is synchronized.
-pub unsafe fn fuse(func: Daemon, arg: i32, time: i32, typ: i32) {
+pub fn fuse(func: Daemon, arg: i32, time: i32, typ: i32) {
     crate::dungeon::DUNGEON.scheduler.fuse(func, arg, time, typ);
 }
 
 /// Extend the countdown of an existing fuse by `xtime` turns.
-///
-/// # Safety
-/// Preserves the legacy unsafe API; scheduling itself is synchronized.
-pub unsafe fn lengthen(func: Daemon, xtime: i32) {
+pub fn lengthen(func: Daemon, xtime: i32) {
     crate::dungeon::DUNGEON.scheduler.lengthen(func, xtime);
 }
 
 /// Extinguish (cancel) a fuse or daemon by callback tag.
-///
-/// # Safety
-/// Preserves the legacy unsafe API; scheduling itself is synchronized.
-pub unsafe fn extinguish(func: Daemon) {
+pub fn extinguish(func: Daemon) {
     crate::dungeon::DUNGEON.scheduler.extinguish(func);
 }
 
 /// Decrement all active fuses whose `d_type` matches `flag`, and fire any that
 /// reach zero.
-///
-/// # Safety
-/// Runs game-state callbacks; single-threaded use only.
-pub unsafe fn do_fuses(flag: i32, random: &mut Random) {
+pub fn do_fuses(flag: i32, random: &mut Random) {
     run_fuses_in(&DUNGEON, &UI, flag, random);
 }
 
-pub(crate) unsafe fn run_fuses_in(dungeon: &Dungeon, ui: &UiState, flag: i32, random: &mut Random) {
+pub(crate) fn run_fuses_in(dungeon: &Dungeon, ui: &UiState, flag: i32, random: &mut Random) {
     dungeon.scheduler.run_fuses_with(flag, |f, arg| f.run_in(dungeon, ui, arg, random));
 }
 
@@ -648,7 +623,7 @@ mod tests {
     fn ui_render_daemon_flushes_pending_frame() {
         crate::ui::output::refresh();
 
-        unsafe { Daemon::UiRender.run(0, &mut crate::dungeon::DUNGEON.random.lock().unwrap()) };
+        Daemon::UiRender.run(0, &mut crate::dungeon::DUNGEON.random.lock().unwrap());
 
         assert!(!crate::ui::output::render_pending());
     }

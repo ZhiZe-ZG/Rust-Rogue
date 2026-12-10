@@ -18,5 +18,5 @@ fn main() {
         }
     };
     // `rogue_main` never returns: it terminates the process itself.
-    unsafe { rogue_main(parameter) }
+    rogue_main(parameter)
 }

@@ -168,7 +168,7 @@ static IDENT_ITEMS: &[IdentItem] = &[
 ];
 
 /// Gives help for one command, or displays the complete printable command list.
-pub(crate) unsafe fn help() {
+pub(crate) fn help() {
     msg_str("character you want help for (* for all): ");
     let helpch = readchar() as u8;
     crate::ui::terminal::UI.set_mpos(0);
@@ -225,7 +225,7 @@ pub(crate) unsafe fn help() {
 }
 
 /// Describes a map glyph or monster letter selected by the player.
-pub(crate) unsafe fn identify() {
+pub(crate) fn identify() {
     msg_str("what do you want identified? ");
     let ch = readchar();
     crate::ui::terminal::UI.set_mpos(0);

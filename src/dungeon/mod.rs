@@ -131,7 +131,7 @@ impl Dungeon {
         let dungeon = Self::empty();
         dungeon.seed_game(seed);
         // These legacy initialization routines operate on the fresh dungeon.
-        unsafe {
+        {
             dungeon.initialize_player_and_items();
             dungeon.start_first_level();
         }
@@ -143,7 +143,7 @@ impl Dungeon {
         self.random.lock().unwrap().set_seed(seed);
     }
 
-    pub(crate) unsafe fn initialize_player_and_items(&self) {
+    pub(crate) fn initialize_player_and_items(&self) {
         use crate::init::{init_colors, init_materials, init_names, init_player, init_probs, init_stones};
 
         init_probs(self);
@@ -154,7 +154,7 @@ impl Dungeon {
         init_materials(self);
     }
 
-    pub(crate) unsafe fn start_first_level(&self) {
+    pub(crate) fn start_first_level(&self) {
         use crate::daemon::Daemon;
         const AFTER: i32 = 2;
         const WANDERTIME: i32 = 70;
@@ -834,7 +834,7 @@ mod tests {
         let first = Dungeon::empty();
         let second = Dungeon::empty();
         first.player.inpack.store(3, Relaxed);
-        let letter = unsafe { crate::item::pack::pack_char(&first.player.pack_used) };
+        let letter = crate::item::pack::pack_char(&first.player.pack_used);
         assert_eq!(letter, b'a');
         assert_eq!(second.player.inpack.load(Relaxed), 0);
         assert_eq!(*second.player.pack_used.lock().unwrap(), [0; 26]);
@@ -846,7 +846,7 @@ mod tests {
         *first.player.pack_used.lock().unwrap() = [0; 26];
         assert_eq!(second.player.inpack.load(Relaxed), 3);
         assert_eq!(second.player.pack_used.lock().unwrap()[0], 1);
-        assert_eq!(unsafe { crate::item::pack::pack_char(&second.player.pack_used) }, b'b');
+        assert_eq!(crate::item::pack::pack_char(&second.player.pack_used), b'b');
     }
 
     #[test]

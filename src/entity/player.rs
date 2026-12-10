@@ -3,11 +3,8 @@
 //! Ported from `src/c/move.c` to Rust, together with the shared `THING`,
 //! `PLACE`, and `COORD` layouts the rest of the port relies on.
 //!
-//! Raw dependency pointers must be valid and initialized for the entire call,
-//! including reentrant helpers. Callers must serialize access and must not keep
-//! references to those slots alive across calls that can mutate them.
-//! Repeat `count` is a shared atomic accessed with relaxed ordering, not a raw
-//! dependency pointer.
+//! Movement uses arena handles, shared command flags, and borrowed tables.
+//! Repeat counts use relaxed atomics.
 use crate::config::GameConfig;
 use std::sync::atomic::{AtomicU8, Ordering};
 use crate::draw::{
@@ -595,11 +592,11 @@ fn flat_at(y: i32, x: i32, dungeon: &Dungeon) -> u8 {
 
 /// Update the supplied hero's experience level and hit points.
 ///
-/// `e_levels` must point to a valid, zero-terminated experience table.
-pub unsafe fn check_level(random: &mut Random, dungeon: &Dungeon, e_levels: *const [i32; 21]) {
+/// A zero entry ends the experience table.
+pub fn check_level(random: &mut Random, dungeon: &Dungeon, e_levels: &[i32; 21]) {
     let experience = dungeon.player.stats().experience;
     let mut level = 0;
-    while level < 21 && (*e_levels)[level] != 0 && (*e_levels)[level] <= experience {
+    while level < 21 && e_levels[level] != 0 && e_levels[level] <= experience {
         level += 1;
     }
     let level = level as i32 + 1;
@@ -619,7 +616,7 @@ pub unsafe fn check_level(random: &mut Random, dungeon: &Dungeon, e_levels: *con
 ///
 /// The maximum's write lock recovers poison and is acquired only after other
 /// gameplay calls, so no guard spans a callback or reentrant helper.
-pub unsafe fn chg_str(amt: i32, dungeon: &Dungeon, max_stats: &std::sync::RwLock<Stats>) {
+pub fn chg_str(amt: i32, dungeon: &Dungeon, max_stats: &std::sync::RwLock<Stats>) {
     if amt == 0 { return; }
     let strength = (dungeon.player.stats().strength as i32 + amt).clamp(3, 31) as u32;
     dungeon.player.with_stats_mut(|stats| stats.strength = strength);
@@ -636,18 +633,18 @@ pub unsafe fn chg_str(amt: i32, dungeon: &Dungeon, max_stats: &std::sync::RwLock
 }
 
 #[inline]
-unsafe fn coord_eq(a: IVec2, b: IVec2) -> bool {
+fn coord_eq(a: IVec2, b: IVec2) -> bool {
     a.x == b.x && a.y == b.y
 }
 
 #[inline]
-unsafe fn is_upper(ch: u8) -> bool {
+fn is_upper(ch: u8) -> bool {
     (ch as u8).is_ascii_uppercase()
 }
 
 /// turn_ok:
 /// Decide whether it is legal to turn onto the given space.
-pub unsafe fn turn_ok(y: i32, x: i32, dungeon: &Dungeon) -> u8 {
+pub fn turn_ok(y: i32, x: i32, dungeon: &Dungeon) -> u8 {
     let flags = flat_at(y, x, dungeon) as u8;
     if dungeon.with_level(|level| level.is_door_at(y as usize, x as usize))
         || (flags & (F_REAL as u8 | F_PASS as u8)) == (F_REAL as u8 | F_PASS as u8)
@@ -659,7 +656,7 @@ pub unsafe fn turn_ok(y: i32, x: i32, dungeon: &Dungeon) -> u8 {
 }
 
 #[inline]
-unsafe fn move_stuff(next_pos: &mut IVec2, fl: u8, dungeon: &Dungeon, ui: &crate::ui::terminal::UiState, random: &mut Random, history: &crate::dungeon::LampHistory) {
+fn move_stuff(next_pos: &mut IVec2, fl: u8, dungeon: &Dungeon, ui: &crate::ui::terminal::UiState, random: &mut Random, history: &crate::dungeon::LampHistory) {
     let hero = dungeon.player.pos();
     move_stuff_with_callbacks(*next_pos, fl, dungeon, history,
         || ui.write_glyph_at(hero, floor_at(dungeon) as char),
@@ -689,7 +686,7 @@ fn history_was_door(dungeon: &Dungeon, history: &crate::dungeon::LampHistory) ->
 /// levitating, no trap effect applies. Uses the C engine helpers (`msg`,
 /// `roll`, `spread`, `teleport`, ...) exactly as the legacy `be_trapped` did,
 /// but is callable only from Rust.
-pub unsafe fn be_trapped(
+pub fn be_trapped(
     pos: IVec2,
     dungeon: &Dungeon,
     random: &mut Random,
@@ -699,9 +696,9 @@ pub unsafe fn be_trapped(
     no_command: &std::sync::atomic::AtomicI32,
     group: &std::sync::atomic::AtomicI32,
     has_hit: &std::sync::atomic::AtomicU8,
-    weap_info: *const [ObjInfo; 10],
+    weap_info: &[ObjInfo; 10],
     to_death: &std::sync::atomic::AtomicU8,
-    terse: *const u8,
+    terse: u8,
     max_stats: &std::sync::RwLock<Stats>,
     see_floor: &AtomicU8,
     jump: &AtomicU8,
@@ -715,7 +712,7 @@ pub unsafe fn be_trapped(
         terse, max_stats, see_floor, jump, firstmove, door_stop, runch, history)
 }
 
-unsafe fn be_trapped_in(
+fn be_trapped_in(
     pos: IVec2,
     dungeon: &Dungeon,
     ui: &crate::ui::terminal::UiState,
@@ -726,9 +723,9 @@ unsafe fn be_trapped_in(
     no_command: &std::sync::atomic::AtomicI32,
     group: &std::sync::atomic::AtomicI32,
     has_hit: &std::sync::atomic::AtomicU8,
-    weap_info: *const [ObjInfo; 10],
+    weap_info: &[ObjInfo; 10],
     to_death: &std::sync::atomic::AtomicU8,
-    terse: *const u8,
+    terse: u8,
     max_stats: &std::sync::RwLock<Stats>,
     see_floor: &AtomicU8,
     jump: &AtomicU8,
@@ -791,7 +788,7 @@ unsafe fn be_trapped_in(
                     o.o_count = 1;
                     o.o_pos = dungeon.player.pos();
                 });
-                let weap_info = (*weap_info).clone();
+                let weap_info = weap_info.clone();
                 fall(
                     arrow,
                     false,
@@ -835,7 +832,7 @@ unsafe fn be_trapped_in(
                 dungeon.player.equipment().armor_id(),
                 dungeon,
                 to_death.load(Ordering::Relaxed),
-                *terse,
+                terse,
             );
         }
     }
@@ -871,7 +868,7 @@ unsafe fn be_trapped_in(
 }
 
 #[inline]
-unsafe fn try_passgo_turn(
+fn try_passgo_turn(
     dy: &mut i32, dx: &mut i32, dungeon: &Dungeon, ui: &crate::ui::terminal::UiState,
     passgo: &std::sync::atomic::AtomicU8, running: &std::sync::atomic::AtomicU8, runch: &crate::command_dispatch::CommandValue<crate::direction::Direction>,
     jump: &AtomicU8,
@@ -880,7 +877,7 @@ unsafe fn try_passgo_turn(
 }
 
 /// Release direction access before redrawing; callbacks may change run state.
-unsafe fn try_passgo_turn_with_redraw(
+fn try_passgo_turn_with_redraw(
     dy: &mut i32, dx: &mut i32, dungeon: &Dungeon,
     passgo: &AtomicU8, running: &std::sync::atomic::AtomicU8,
     runch: &crate::command_dispatch::CommandValue<crate::direction::Direction>,
@@ -943,7 +940,7 @@ unsafe fn try_passgo_turn_with_redraw(
 
 /// do_run:
 /// Start the hero running in the chosen direction.
-pub unsafe fn do_run(
+pub fn do_run(
     direction: crate::direction::Direction,
     running: &std::sync::atomic::AtomicU8,
     after: &std::sync::atomic::AtomicU8,
@@ -956,7 +953,7 @@ pub unsafe fn do_run(
 
 /// do_move:
 /// Check to see that a move is legal. If it is, handle the consequences.
-pub unsafe fn do_move(
+pub fn do_move(
     dy: i32,
     dx: i32,
     dungeon: &Dungeon,
@@ -973,15 +970,15 @@ pub unsafe fn do_move(
     no_command: &std::sync::atomic::AtomicI32,
     group: &std::sync::atomic::AtomicI32,
     has_hit: &std::sync::atomic::AtomicU8,
-    weap_info: *const [ObjInfo; 10],
-    terse: *const u8,
+    weap_info: &[ObjInfo; 10],
+    terse: u8,
     max_stats: &std::sync::RwLock<Stats>,
     quiet: &std::sync::atomic::AtomicI32,
     kamikaze: &std::sync::atomic::AtomicU8,
     vf_hit: &std::sync::atomic::AtomicI32,
     fight_flush: &std::sync::atomic::AtomicU8,
     monsters: &std::sync::RwLock<[MonsterInfo; 26]>,
-    e_levels: *const [i32; 21],
+    e_levels: &[i32; 21],
     jump: &AtomicU8,
     see_floor: &AtomicU8,
     door_stop: &AtomicU8,
@@ -991,7 +988,7 @@ pub unsafe fn do_move(
         no_command, group, has_hit, weap_info, terse, max_stats, quiet, kamikaze, vf_hit, fight_flush, monsters, e_levels, jump, see_floor, door_stop)
 }
 
-pub(crate) unsafe fn do_move_in(
+pub(crate) fn do_move_in(
     dy: i32,
     dx: i32,
     dungeon: &Dungeon,
@@ -1009,15 +1006,15 @@ pub(crate) unsafe fn do_move_in(
     no_command: &std::sync::atomic::AtomicI32,
     group: &std::sync::atomic::AtomicI32,
     has_hit: &std::sync::atomic::AtomicU8,
-    weap_info: *const [ObjInfo; 10],
-    terse: *const u8,
+    weap_info: &[ObjInfo; 10],
+    terse: u8,
     max_stats: &std::sync::RwLock<Stats>,
     quiet: &std::sync::atomic::AtomicI32,
     kamikaze: &std::sync::atomic::AtomicU8,
     vf_hit: &std::sync::atomic::AtomicI32,
     fight_flush: &std::sync::atomic::AtomicU8,
     monsters: &std::sync::RwLock<[MonsterInfo; 26]>,
-    e_levels: *const [i32; 21],
+    e_levels: &[i32; 21],
     jump: &AtomicU8,
     see_floor: &AtomicU8,
     door_stop: &AtomicU8,
@@ -1181,7 +1178,7 @@ mod tests {
             let running = AtomicU8::new(1);
             let passgo = AtomicU8::new(1);
             let mut calls = 0;
-            unsafe {
+            {
                 assert!(try_passgo_turn_with_redraw(&mut dy, &mut dx, &dungeon,
                     &passgo, &running, runch, || {
                         calls += 1;
@@ -1194,7 +1191,7 @@ mod tests {
             assert_eq!(runch.get(), Direction::None, "callback update must survive redraw");
             passgo.store(0, Ordering::Relaxed);
             runch.set(initial);
-            unsafe {
+            {
                 assert!(!try_passgo_turn_with_redraw(&mut dy, &mut dx, &dungeon,
                     &passgo, &running, runch, || panic!("disabled passgo redrew")));
             }
@@ -1221,7 +1218,7 @@ mod tests {
             dungeon.command_state.runch.set(direction);
             let mut dy = direction.delta().y;
             let mut dx = direction.delta().x;
-            unsafe {
+            {
                 assert!(!try_passgo_turn_with_redraw(&mut dy, &mut dx, &dungeon,
                     &AtomicU8::new(1), &AtomicU8::new(1), &dungeon.command_state.runch,
                     || panic!("ambiguous turn redrew")));
@@ -1304,13 +1301,13 @@ mod tests {
             no_command.store(7, Ordering::Relaxed);
             firstmove.store(1, Ordering::Relaxed);
             after.store(1, Ordering::Relaxed);
-            unsafe {
+            {
                 let result = do_move(-100, -100, &dungeon, &mut random,
                     firstmove, &no_move, &after,
                     &running, &to_death, &passgo,
                     runch, &dungeon.lamp_history, &dungeon.command_state.count,
                     &no_command, &dungeon.group, &has_hit,
-                    &{ dungeon.weap_info.read().unwrap().clone() }, &terse,
+                    &{ dungeon.weap_info.read().unwrap().clone() }, terse,
                     &dungeon.player.max_stats, &dungeon.player.quiet,
                     &kamikaze, &vf_hit, &fight_flush,
                     &dungeon.monster_info, &crate::game::globals::e_levels, dungeon.jump_atomic(), dungeon.see_floor_atomic(), &dungeon.command_state.door_stop);
@@ -1343,14 +1340,14 @@ mod tests {
             dungeon.player.add_flag(MonsterFlags::RUN);
             dungeon.command_state.count.store(8, Ordering::Relaxed);
             random.set_seed(42);
-            let expected = unsafe { spread(base, &mut random) };
+            let expected = spread(base, &mut random);
             let expected_next = random.rnd(10000);
             random.set_seed(42);
-            unsafe {
+            {
                 assert_eq!(be_trapped(pos, &dungeon, &mut random, &running,
                     &dungeon.command_state.count, no_move, no_command, &dungeon.group,
                     &has_hit, &{ dungeon.weap_info.read().unwrap().clone() },
-                    &to_death, &terse, &dungeon.player.max_stats,
+                    &to_death, terse, &dungeon.player.max_stats,
                     dungeon.see_floor_atomic(), dungeon.jump_atomic(),
                     &dungeon.command_state.firstmove, &dungeon.command_state.door_stop,
                     &dungeon.command_state.runch, &dungeon.lamp_history), trap);
@@ -1428,7 +1425,7 @@ mod tests {
         let after = std::sync::atomic::AtomicU8::new(1);
         let direction = &first.command_state.runch;
         direction.set(crate::direction::Direction::West);
-        unsafe {
+        {
             do_run(crate::direction::Direction::North, &running, &after, direction);
             chg_str(30, &first, &maximum);
         }
@@ -1438,7 +1435,7 @@ mod tests {
         assert_eq!(first.player.stats().strength, 31);
         assert_eq!(maximum.read().unwrap().strength, 31);
         assert_eq!(second.player.stats().strength, 19);
-        unsafe { chg_str(-50, &first, &maximum); }
+        chg_str(-50, &first, &maximum);
         assert_eq!(first.player.stats().strength, 3);
         assert_eq!(maximum.read().unwrap().strength, 31);
     }
@@ -1456,11 +1453,11 @@ mod tests {
         assert!(result.is_err());
         assert!(maximum.is_poisoned());
 
-        unsafe { chg_str(5, &dungeon, &maximum); }
+        chg_str(5, &dungeon, &maximum);
         assert_eq!(dungeon.player.stats().strength, 15);
         assert_eq!(maximum.read().unwrap_or_else(|poison| poison.into_inner()).strength, 15);
 
-        unsafe { chg_str(-5, &dungeon, &maximum); }
+        chg_str(-5, &dungeon, &maximum);
         assert_eq!(dungeon.player.stats().strength, 10);
         assert_eq!(maximum.read().unwrap_or_else(|poison| poison.into_inner()).strength, 15);
     }
@@ -1470,7 +1467,7 @@ mod tests {
         let dungeon = Dungeon::empty();
         let maximum = std::sync::RwLock::new(Stats::default());
         let _guard = maximum.write().unwrap();
-        unsafe { chg_str(0, &dungeon, &maximum); }
+        chg_str(0, &dungeon, &maximum);
     }
 
     /// Allocating and discarding objects keeps the tracked count balanced.

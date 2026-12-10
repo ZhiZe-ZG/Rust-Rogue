@@ -135,6 +135,8 @@ fn suspend_terminal() {
 
 fn drop_privileges() -> Result<(), StartupError> {
     #[cfg(unix)]
+    // SAFETY: The calls take scalar IDs, using the process’s real IDs or the
+    // documented sentinel for an unchanged ID. Errors are checked immediately.
     unsafe {
         let real_gid = libc::getgid();
         let real_uid = libc::getuid();
@@ -170,7 +172,7 @@ fn drop_privileges() -> Result<(), StartupError> {
 ///
 /// Returns whether `ROGUEOPTS` was present, so callers can distinguish an
 /// explicitly set (possibly empty) value from an unset one.
-unsafe fn parse_rogueopts() -> bool {
+fn parse_rogueopts() -> bool {
     match std::env::var("ROGUEOPTS") {
         Ok(options) => {
             parse_opts(&options);
@@ -190,7 +192,7 @@ fn init_home_and_save_path(dungeon: &crate::dungeon::Dungeon, mut home_dir: Stri
 }
 
 /// Resolve the player name from the environment when it is not already known.
-unsafe fn init_identity(had_options: bool) {
+fn init_identity(had_options: bool) {
     if !had_options || crate::dungeon::DUNGEON.whoami().is_empty() {
         let username = std::env::var("USER")
             .or_else(|_| std::env::var("LOGNAME"))
@@ -217,11 +219,11 @@ fn choose_seed(seed: Option<i32>) -> i32 {
 /// refreshing things and looking at the proper times.
 ///
 /// Initializes lamp history and inventory options, preserving restored playing state.
-pub unsafe fn main_loop_step() {
+pub fn main_loop_step() {
     main_loop_step_impl(DUNGEON.playing_atomic());
 }
 
-unsafe fn main_loop_step_impl(playing: &AtomicU8) {
+fn main_loop_step_impl(playing: &AtomicU8) {
     DUNGEON.set_inventory_display_index(INV_CLEAR);
 
     /*
@@ -300,7 +302,7 @@ mod lifecycle_tests {
 /// Have player make certain, then exit.
 ///
 /// Uses dungeon-owned purse/repeat state, to_death, and UI message position.
-pub unsafe fn quit(from_command: bool) {
+pub fn quit(from_command: bool) {
     /*
      * Reset the signal in case we got here via an interrupt
      */
@@ -334,7 +336,7 @@ pub unsafe fn quit(from_command: bool) {
 /// Let them escape for a while.
 ///
 /// Uses globals: after.
-pub unsafe fn shell() {
+pub fn shell() {
     /*
      * Set the terminal back to original mode
      */
@@ -364,7 +366,7 @@ pub unsafe fn shell() {
 /// The game entry point. `args` mirrors the process `argv` (including the
 /// program name at index 0); `src/bin/rogue.rs` calls this with
 /// `std::env::args()`.
-pub unsafe fn rogue_main(parameter: CommandLineParameter) -> ! {
+pub fn rogue_main(parameter: CommandLineParameter) -> ! {
     let exit_code = match run_startup(parameter) {
         Ok(exit_code) => exit_code,
         Err(error) => {
@@ -378,7 +380,7 @@ pub unsafe fn rogue_main(parameter: CommandLineParameter) -> ! {
     std::process::exit(exit_code);
 }
 
-unsafe fn run_startup(parameter: CommandLineParameter) -> Result<i32, StartupError> {
+fn run_startup(parameter: CommandLineParameter) -> Result<i32, StartupError> {
     // Init terminal
     terminal::UI.init_terminal();
 

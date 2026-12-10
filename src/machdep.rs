@@ -48,7 +48,7 @@ fn lockfile_mtime(path: &str) -> Option<i64> {
 ///
 /// The MAXLOAD / MAXUSERS features are not enabled in the standard
 /// build (config.h leaves both undefined), so this is a no-op.
-pub unsafe fn init_check() {
+pub fn init_check() {
     let _ = (
         crate::dungeon::DUNGEON.whoami(),
         crate::dungeon::DUNGEON.fruit(),
@@ -109,7 +109,7 @@ pub fn open_score(slot: &mut Option<File>, path: &Path, enabled: bool) {
 
 /// setup:
 /// Get starting setup for all games.
-pub unsafe fn setup() {
+pub fn setup() {
     #[cfg(unix)]
     for signal in [
         libc::SIGHUP,
@@ -123,7 +123,8 @@ pub unsafe fn setup() {
         libc::SIGSYS,
         libc::SIGTERM,
     ] {
-        libc::signal(signal, libc::SIG_DFL);
+        // SAFETY: Each signal is a platform constant and SIG_DFL is a valid disposition.
+        unsafe { libc::signal(signal, libc::SIG_DFL) };
     }
 
     terminal::UI.raw();
@@ -133,7 +134,7 @@ pub unsafe fn setup() {
 /// See if the file is not a regular file (i.e. a symbolic link or
 /// special file).
 #[allow(dead_code)]
-unsafe fn is_symlink(path: &str) -> u8 {
+fn is_symlink(path: &str) -> u8 {
     match std::fs::symlink_metadata(path) {
         Ok(md) => {
             // Original C: ((sbuf2.st_mode & S_IFMT) != S_IFREG)
@@ -224,6 +225,6 @@ pub(crate) fn lock_sc() -> Option<ScoreLock> {
 
 /// flush_type:
 /// Flush typeahead for traps, etc.
-pub unsafe fn flush_type() {
+pub fn flush_type() {
     terminal::flushinp();
 }

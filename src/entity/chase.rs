@@ -159,7 +159,7 @@ fn coord_eq(a: IVec2, b: IVec2) -> bool {
 }
 
 #[inline]
-unsafe fn flat_at(y: i32, x: i32, dungeon: &Dungeon) -> u8 {
+fn flat_at(y: i32, x: i32, dungeon: &Dungeon) -> u8 {
     dungeon.with_level(|level| {
         let idx = y as usize * GameConfig::LEVEL_WIDTH + x as usize;
         let mut flags = level.flags.passnum[idx] & F_PNUM;
@@ -196,7 +196,7 @@ fn item_ids(dungeon: &Dungeon) -> Vec<ThingId> {
 /// Make all the running monsters move.
 ///
 /// Uses globals: mlist, hero, to_death, has_hit.
-pub unsafe fn runners(
+pub fn runners(
     random: &mut Random,
     dungeon: &Dungeon,
     running: &std::sync::atomic::AtomicU8,
@@ -210,18 +210,18 @@ pub unsafe fn runners(
     vf_hit: &std::sync::atomic::AtomicI32,
     purse: &std::sync::atomic::AtomicI32,
     fight_flush: &std::sync::atomic::AtomicU8,
-    e_levels: *const [i32; 21],
+    e_levels: &[i32; 21],
     monsters: &std::sync::RwLock<[MonsterInfo; 26]>,
     inpack: &std::sync::atomic::AtomicI32,
     last_pick: &crate::command_dispatch::CommandValue<Option<ThingId>>,
     pack_used: &std::sync::Mutex<[u8; 26]>,
     inv_describe: bool,
-    arm_info: *const [ObjInfo; 8],
-    pot_info: *const [ObjInfo; 14],
-    ring_info: *const [ObjInfo; 14],
-    scr_info: *const [ObjInfo; 18],
-    weap_info: *const [ObjInfo; 10],
-    ws_info: *const [ObjInfo; 14],
+    arm_info: &[ObjInfo; 8],
+    pot_info: &[ObjInfo; 14],
+    ring_info: &[ObjInfo; 14],
+    scr_info: &[ObjInfo; 18],
+    weap_info: &[ObjInfo; 10],
+    ws_info: &[ObjInfo; 14],
     see_floor: &std::sync::atomic::AtomicU8,
     max_stats: &std::sync::RwLock<Stats>,
 ) {
@@ -267,7 +267,7 @@ pub unsafe fn runners(
 
 /// move_monst:
 /// Execute a single turn of running for a monster
-pub unsafe fn move_monst(
+pub fn move_monst(
     id: MonsterId,
     random: &mut Random,
     dungeon: &Dungeon,
@@ -282,18 +282,18 @@ pub unsafe fn move_monst(
     vf_hit: &std::sync::atomic::AtomicI32,
     purse: &std::sync::atomic::AtomicI32,
     fight_flush: &std::sync::atomic::AtomicU8,
-    e_levels: *const [i32; 21],
+    e_levels: &[i32; 21],
     monsters: &std::sync::RwLock<[MonsterInfo; 26]>,
     inpack: &std::sync::atomic::AtomicI32,
     last_pick: &crate::command_dispatch::CommandValue<Option<ThingId>>,
     pack_used: &std::sync::Mutex<[u8; 26]>,
     inv_describe: bool,
-    arm_info: *const [ObjInfo; 8],
-    pot_info: *const [ObjInfo; 14],
-    ring_info: *const [ObjInfo; 14],
-    scr_info: *const [ObjInfo; 18],
-    weap_info: *const [ObjInfo; 10],
-    ws_info: *const [ObjInfo; 14],
+    arm_info: &[ObjInfo; 8],
+    pot_info: &[ObjInfo; 14],
+    ring_info: &[ObjInfo; 14],
+    scr_info: &[ObjInfo; 18],
+    weap_info: &[ObjInfo; 10],
+    ws_info: &[ObjInfo; 14],
     see_floor: &std::sync::atomic::AtomicU8,
     max_stats: &std::sync::RwLock<Stats>,
 ) -> i32 {
@@ -334,7 +334,7 @@ pub unsafe fn move_monst(
 /// all the relevant state.
 ///
 /// Uses globals: places (via moat), player, see_monst (function).
-pub unsafe fn relocate(
+pub fn relocate(
     id: MonsterId,
     new_loc: IVec2,
     random: &mut Random,
@@ -373,7 +373,7 @@ pub unsafe fn relocate(
 ///
 /// Uses globals: hero, proom, passages, places (via flat/chat/moat),
 /// delta, running, count, quiet, to_death, kamikaze, lvl_obj.
-pub unsafe fn do_chase(
+pub fn do_chase(
     id: MonsterId,
     random: &mut Random,
     dungeon: &Dungeon,
@@ -388,18 +388,18 @@ pub unsafe fn do_chase(
     vf_hit: &std::sync::atomic::AtomicI32,
     purse: &std::sync::atomic::AtomicI32,
     fight_flush: &std::sync::atomic::AtomicU8,
-    e_levels: *const [i32; 21],
+    e_levels: &[i32; 21],
     monsters: &std::sync::RwLock<[MonsterInfo; 26]>,
     inpack: &std::sync::atomic::AtomicI32,
     last_pick: &crate::command_dispatch::CommandValue<Option<ThingId>>,
     pack_used: &std::sync::Mutex<[u8; 26]>,
     inv_describe: bool,
-    arm_info: *const [ObjInfo; 8],
-    pot_info: *const [ObjInfo; 14],
-    ring_info: *const [ObjInfo; 14],
-    scr_info: *const [ObjInfo; 18],
-    weap_info: *const [ObjInfo; 10],
-    ws_info: *const [ObjInfo; 14],
+    arm_info: &[ObjInfo; 8],
+    pot_info: &[ObjInfo; 14],
+    ring_info: &[ObjInfo; 14],
+    scr_info: &[ObjInfo; 18],
+    weap_info: &[ObjInfo; 10],
+    ws_info: &[ObjInfo; 14],
     see_floor: &std::sync::atomic::AtomicU8,
     max_stats: &std::sync::RwLock<Stats>,
 ) -> i32 {
@@ -539,7 +539,7 @@ pub unsafe fn do_chase(
 /// Set the oldch character for the monster
 ///
 /// Receives live floor visibility separately from the dungeon model.
-pub unsafe fn set_oldch(id: MonsterId, cp: IVec2, dungeon: &Dungeon, see_floor: &std::sync::atomic::AtomicU8) {
+pub fn set_oldch(id: MonsterId, cp: IVec2, dungeon: &Dungeon, see_floor: &std::sync::atomic::AtomicU8) {
     let Some(m) = Mon::get(id, dungeon) else {
         return;
     };
@@ -567,7 +567,7 @@ pub unsafe fn set_oldch(id: MonsterId, cp: IVec2, dungeon: &Dungeon, see_floor: 
 /// Return true as u8 if the hero can see the monster
 ///
 /// Uses globals: player, hero, proom, places (via chat).
-pub unsafe fn see_monst(id: MonsterId, dungeon: &Dungeon) -> u8 {
+pub fn see_monst(id: MonsterId, dungeon: &Dungeon) -> u8 {
     let Some(m) = Mon::get(id, dungeon) else {
         return false as u8;
     };
@@ -603,7 +603,7 @@ pub unsafe fn see_monst(id: MonsterId, dungeon: &Dungeon) -> u8 {
 /// Set a monster running after the hero.
 ///
 /// Uses globals: places (via moat).
-pub unsafe fn runto(
+pub fn runto(
     runner: IVec2,
     random: &mut Random,
     dungeon: &Dungeon,
@@ -637,7 +637,7 @@ pub unsafe fn runto(
 /// the second is the coordinate the chaser should relocate to (C's `ch_ret`).
 ///
 /// Uses globals: hero, lvl_obj, places (via moat/chat/winat).
-pub unsafe fn chase(id: MonsterId, ee: IVec2, random: &mut Random, dungeon: &Dungeon) -> (u8, IVec2) {
+pub fn chase(id: MonsterId, ee: IVec2, random: &mut Random, dungeon: &Dungeon) -> (u8, IVec2) {
     let Some(m) = Mon::get(id, dungeon) else {
         return (false as u8, IVec2::ZERO);
     };
@@ -772,7 +772,7 @@ pub unsafe fn chase(id: MonsterId, ee: IVec2, random: &mut Random, dungeon: &Dun
 /// `None` without reporting an invalid location.
 ///
 /// Uses globals: places (via flat), passages, rooms, msg.
-pub unsafe fn roomin(cp: IVec2, dungeon: &Dungeon) -> Option<usize> {
+pub fn roomin(cp: IVec2, dungeon: &Dungeon) -> Option<usize> {
     let (room, is_passage) = dungeon.with_level(|level| {
         (
             level.room_at(cp.y, cp.x),
@@ -794,7 +794,7 @@ pub unsafe fn roomin(cp: IVec2, dungeon: &Dungeon) -> Option<usize> {
 /// Check to see if the move is legal if it is diagonal
 ///
 /// Uses globals: places (via chat).
-pub unsafe fn diag_ok(sp: IVec2, ep: IVec2, dungeon: &Dungeon) -> u8 {
+pub fn diag_ok(sp: IVec2, ep: IVec2, dungeon: &Dungeon) -> u8 {
     if ep.x < 0
         || ep.x >= GameConfig::SCREEN_COLS
         || ep.y <= 0
@@ -818,7 +818,7 @@ pub unsafe fn diag_ok(sp: IVec2, ep: IVec2, dungeon: &Dungeon) -> u8 {
 /// Returns true if the hero can see a certain coordinate.
 ///
 /// Uses globals: player, hero, proom, places (via flat/chat).
-pub unsafe fn cansee(y: i32, x: i32, dungeon: &Dungeon) -> u8 {
+pub fn cansee(y: i32, x: i32, dungeon: &Dungeon) -> u8 {
     if player_has(MonsterFlags::BLIND, dungeon) {
         return false as u8;
     }
@@ -853,7 +853,7 @@ pub unsafe fn cansee(y: i32, x: i32, dungeon: &Dungeon) -> u8 {
 /// otherwise it may target a nearby floor object it wants to pick up.
 ///
 /// Uses globals: monsters, hero, proom, lvl_obj, mlist.
-pub unsafe fn update_dest(
+pub fn update_dest(
     id: MonsterId,
     random: &mut Random,
     dungeon: &Dungeon,
@@ -899,13 +899,13 @@ pub unsafe fn update_dest(
 /// Calculate the "distance" between to points.  Actually,
 /// this calculates d^2, not d, but that's good enough for
 /// our purposes, since it's only used comparitively.
-pub unsafe fn dist(y1: i32, x1: i32, y2: i32, x2: i32) -> i32 {
+pub fn dist(y1: i32, x1: i32, y2: i32, x2: i32) -> i32 {
     (x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1)
 }
 
 /// dist_cp:
 /// Call dist() with appropriate arguments for coord pointers
-pub unsafe fn dist_cp(c1: IVec2, c2: IVec2) -> i32 {
+pub fn dist_cp(c1: IVec2, c2: IVec2) -> i32 {
     dist(c1.y, c1.x, c2.y, c2.x)
 }
 
@@ -921,16 +921,16 @@ mod tests {
         dungeon.with_level_mut(|level| level.map.set(position, crate::tile::Tile::Door));
         let id = dungeon.monster_list.spawn_actor();
         crate::draw::write_cell_glyph(position, ' ');
-        unsafe { set_oldch(id, position, &dungeon, &flag); }
+        set_oldch(id, position, &dungeon, &flag);
         assert_eq!(Mon::get(id, &dungeon).unwrap().oldch, b' ');
         let callback = || flag.store(1, Ordering::Relaxed);
         callback();
-        unsafe { set_oldch(id, position, &dungeon, &flag); }
+        set_oldch(id, position, &dungeon, &flag);
         assert_eq!(Mon::get(id, &dungeon).unwrap().oldch, b'+');
         // Changing the actual dungeon flag must not replace the supplied dependency.
         dungeon.set_see_floor(true);
         flag.store(0, Ordering::Relaxed);
-        unsafe { set_oldch(id, position, &dungeon, &flag); }
+        set_oldch(id, position, &dungeon, &flag);
         assert_eq!(Mon::get(id, &dungeon).unwrap().oldch, b' ');
         crate::ui::terminal::UI.clear();
     }
@@ -1043,7 +1043,7 @@ mod tests {
         other.player.set_pos(start);
         other.player.add_flag(MonsterFlags::BLIND);
 
-        unsafe {
+        {
             assert_eq!(diag_ok(start, end, &dungeon), 1);
             assert_eq!(diag_ok(start, end, &other), 0);
             assert_eq!(cansee(start.y, start.x, &dungeon), 1);
@@ -1071,7 +1071,7 @@ mod tests {
         });
         assert_eq!(item_ids(&dungeon), vec![obj]);
         assert!(item_ids(&other).is_empty());
-        unsafe {
+        {
             assert_eq!(flat_at(cp.y, cp.x, &dungeon), 3 | F_PASS | crate::draw::F_REAL | crate::draw::F_SEEN);
         }
         dungeon.objects.remove(obj);

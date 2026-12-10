@@ -78,7 +78,7 @@ fn hero_pos(dungeon: &Dungeon) -> IVec2 {
 }
 
 #[inline]
-unsafe fn ce_coord(a: IVec2, b: IVec2) -> u8 {
+fn ce_coord(a: IVec2, b: IVec2) -> u8 {
     if a.x == b.x && a.y == b.y {
         1
     } else {
@@ -87,7 +87,7 @@ unsafe fn ce_coord(a: IVec2, b: IVec2) -> u8 {
 }
 
 #[inline]
-unsafe fn set_c_string(dst: &mut [u8], src: &str) {
+fn set_c_string(dst: &mut [u8], src: &str) {
     let bytes = src.as_bytes();
     let limit = bytes.len().min(dst.len().saturating_sub(1));
     for (idx, byte) in bytes[..limit].iter().enumerate() {
@@ -106,12 +106,12 @@ fn stick_type(id: ThingId, dungeon: &Dungeon) -> Option<StickType> {
 }
 
 /// Set up a new stick with the expected damage and charge values.
-pub unsafe fn fix_stick_id(id: ThingId, random: &mut Random, dungeon: &Dungeon) {
+pub fn fix_stick_id(id: ThingId, random: &mut Random, dungeon: &Dungeon) {
     fix_stick_in(&dungeon.objects, id, random);
 }
 
 /// Set up a new stick in the supplied arena.
-pub(crate) unsafe fn fix_stick_in(objects: &ThingArena, id: ThingId, random: &mut Random) {
+pub(crate) fn fix_stick_in(objects: &ThingArena, id: ThingId, random: &mut Random) {
     if !matches!(
         objects.with_object(id, |o| o.o_type),
         Some(ItemType::Stick(_))
@@ -141,12 +141,10 @@ pub(crate) unsafe fn fix_stick_in(objects: &ThingArena, id: ThingId, random: &mu
 /// do_zap:
 /// Perform a zap with a wand or staff and apply a simplified effect.
 ///
-/// # Safety
-/// State/table pointers must remain valid throughout reentrant combat and UI
-/// calls, without conflicting live references. Metadata slices must contain
-/// every kind, including the ten weapon entries used by transient bolts.
+/// Metadata slices must contain every kind, including the ten weapon entries
+/// used by transient bolts.
 /// `quiet` is shared atomically and may be updated by reentrant helpers.
-pub unsafe fn do_zap(
+pub fn do_zap(
     random: &mut Random,
     dungeon: &Dungeon,
     ws_info: &std::sync::RwLock<[ObjInfo; 14]>,
@@ -176,7 +174,7 @@ pub unsafe fn do_zap(
     vf_hit: &std::sync::atomic::AtomicI32,
     fight_flush: &std::sync::atomic::AtomicU8,
     monsters: &std::sync::RwLock<[MonsterInfo; 26]>,
-    e_levels: *const [i32; 21],
+    e_levels: &[i32; 21],
 ) {
     // The live stick table stays raw while the selection prompt can reenter.
     let ws_names = ws_info.read().unwrap().to_vec();
@@ -306,7 +304,7 @@ pub unsafe fn do_zap(
 
 /// drain:
 /// Reduce the hero's hit points and apply a simple draining effect.
-pub unsafe fn drain(dungeon: &Dungeon) {
+pub fn drain(dungeon: &Dungeon) {
     dungeon.player.with_stats_mut(|stats| {
         if stats.hit_points >= 2 {
             stats.hit_points /= 2;
@@ -318,11 +316,8 @@ pub unsafe fn drain(dungeon: &Dungeon) {
 /// fire_bolt:
 /// Fire a bolt in a given direction from a specific starting place.
 ///
-/// # Safety
-/// All state/table pointers must remain valid throughout reentrant combat,
-/// without live references conflicting with writes to mutable state.
 /// `quiet` is shared atomically and may be updated by reentrant helpers.
-pub unsafe fn fire_bolt(
+pub fn fire_bolt(
     start: IVec2,
     dir: IVec2,
     _name: &str,
@@ -336,8 +331,8 @@ pub unsafe fn fire_bolt(
     vf_hit: &std::sync::atomic::AtomicI32,
     fight_flush: &std::sync::atomic::AtomicU8,
     monsters: &std::sync::RwLock<[MonsterInfo; 26]>,
-    weap_info: *const [ObjInfo; 10],
-    e_levels: *const [i32; 21],
+    weap_info: &[ObjInfo; 10],
+    e_levels: &[i32; 21],
 ) {
     let mut pos = start;
     let hero = hero_pos(dungeon);
@@ -388,12 +383,12 @@ mod tests {
 
     #[test]
     fn bolt_combat_exposes_all_entity_dependencies() {
-        let _: unsafe fn(
+        let _: fn(
             IVec2, IVec2, &str, &mut Random, &Dungeon,
             &std::sync::atomic::AtomicI32, &std::sync::atomic::AtomicI32,
             &std::sync::atomic::AtomicU8, &std::sync::atomic::AtomicU8,
             &std::sync::atomic::AtomicU8, &std::sync::atomic::AtomicI32, &std::sync::atomic::AtomicU8,
-            &std::sync::RwLock<[MonsterInfo; 26]>, *const [ObjInfo; 10], *const [i32; 21],
+            &std::sync::RwLock<[MonsterInfo; 26]>, &[ObjInfo; 10], &[i32; 21],
         ) = fire_bolt;
     }
 
@@ -405,7 +400,7 @@ mod tests {
 
         for (before, expected) in [(0, 0), (1, 1), (2, 1), (9, 4), (10, 5)] {
             dungeon.player.with_stats_mut(|stats| stats.hit_points = before);
-            unsafe { drain(&dungeon); }
+            drain(&dungeon);
             assert_eq!(dungeon.player.stats().hit_points, expected);
             assert_eq!(other.player.stats().hit_points, 19);
         }

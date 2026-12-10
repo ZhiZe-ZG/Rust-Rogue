@@ -148,7 +148,7 @@ fn player_has(flag: MonsterFlags, dungeon: &Dungeon) -> bool {
 
 /// fight:
 /// The player attacks the monster.
-pub unsafe fn fight(
+pub fn fight(
     mp: IVec2,
     weap: Option<ThingId>,
     thrown: u8,
@@ -162,8 +162,8 @@ pub unsafe fn fight(
     vf_hit: &std::sync::atomic::AtomicI32,
     fight_flush: &std::sync::atomic::AtomicU8,
     monsters: &std::sync::RwLock<[MonsterInfo; 26]>,
-    weap_info: *const [ObjInfo; 10],
-    e_levels: *const [i32; 21],
+    weap_info: &[ObjInfo; 10],
+    e_levels: &[i32; 21],
 ) -> i32 {
     let Some(tp) = dungeon.monster_map.at(mp.y as usize, mp.x as usize) else {
         return 0;
@@ -270,7 +270,7 @@ fn freeze_with_callbacks(
 }
 
 /// The monster attacks the player.
-pub unsafe fn attack(
+pub fn attack(
     tp: MonsterId,
     random: &mut Random,
     dungeon: &Dungeon,
@@ -285,18 +285,18 @@ pub unsafe fn attack(
     vf_hit: &std::sync::atomic::AtomicI32,
     purse: &std::sync::atomic::AtomicI32,
     fight_flush: &std::sync::atomic::AtomicU8,
-    e_levels: *const [i32; 21],
+    e_levels: &[i32; 21],
     monsters: &std::sync::RwLock<[MonsterInfo; 26]>,
     inpack: &std::sync::atomic::AtomicI32,
     last_pick: &crate::command_dispatch::CommandValue<Option<ThingId>>,
     pack_used: &std::sync::Mutex<[u8; 26]>,
     inv_describe: bool,
-    arm_info: *const [ObjInfo; 8],
-    pot_info: *const [ObjInfo; 14],
-    ring_info: *const [ObjInfo; 14],
-    scr_info: *const [ObjInfo; 18],
-    weap_info: *const [ObjInfo; 10],
-    ws_info: *const [ObjInfo; 14],
+    arm_info: &[ObjInfo; 8],
+    pot_info: &[ObjInfo; 14],
+    ring_info: &[ObjInfo; 14],
+    scr_info: &[ObjInfo; 18],
+    weap_info: &[ObjInfo; 10],
+    ws_info: &[ObjInfo; 14],
     max_stats: &std::sync::RwLock<Stats>,
 ) -> i32 {
     // Stop running / healing.
@@ -424,7 +424,7 @@ pub unsafe fn attack(
                                 pstats.experience = 0;
                                 pstats.level = 1;
                             } else {
-                                pstats.experience = (*e_levels)[(pstats.level - 1) as usize] + 1;
+                                pstats.experience = e_levels[(pstats.level - 1) as usize] + 1;
                             }
                         });
                         fewer = random.roll(1, 10);
@@ -580,7 +580,7 @@ fn iswearing(ring_type: RingType, dungeon: &Dungeon) -> bool {
 
 /// set_mname:
 /// Return the monster name for the given monster.
-pub unsafe fn set_mname(
+pub fn set_mname(
     tp: MonsterId,
     random: &mut Random,
     dungeon: &Dungeon,
@@ -629,7 +629,7 @@ pub unsafe fn set_mname(
 
 /// swing:
 /// Returns true (1) if the swing hits.
-pub unsafe fn swing(at_lvl: i32, op_arm: i32, wplus: i32, random: &mut Random) -> i32 {
+pub fn swing(at_lvl: i32, op_arm: i32, wplus: i32, random: &mut Random) -> i32 {
     let res = random.rnd(20);
     let need = (20 - at_lvl) - op_arm;
     (res + wplus >= need) as i32
@@ -637,7 +637,7 @@ pub unsafe fn swing(at_lvl: i32, op_arm: i32, wplus: i32, random: &mut Random) -
 
 /// roll_em:
 /// Roll several attacks and apply damage.
-pub unsafe fn roll_em(
+pub fn roll_em(
     thatt: MonsterId,
     thdef: Option<MonsterId>,
     weap: Option<ThingId>,
@@ -655,7 +655,7 @@ pub unsafe fn roll_em(
 }
 
 /// The hero attacks monster `thdef`.
-unsafe fn roll_em_hero_to(
+fn roll_em_hero_to(
     thdef: MonsterId,
     weap: Option<ThingId>,
     hurl: u8,
@@ -667,7 +667,7 @@ unsafe fn roll_em_hero_to(
 }
 
 /// Monster `thatt` attacks the hero.
-unsafe fn roll_em_to_hero(
+fn roll_em_to_hero(
     thatt: MonsterId,
     weap: Option<ThingId>,
     hurl: u8,
@@ -694,7 +694,7 @@ struct WeaponRoll {
 }
 
 /// Shared roll_em implementation. `def_is_hero` selects the hero's armor class.
-unsafe fn roll_em_impl(
+fn roll_em_impl(
     att_stats: &crate::entity::player::Stats,
     thdef: Option<MonsterId>,
     def_is_hero: bool,
@@ -787,7 +787,7 @@ fn parse_damage(spec: &[u8]) -> Vec<(i32, i32)> {
 }
 
 /// Inner roll loop, factored out to handle the hurldmg shortcut cleanly.
-unsafe fn roll_em_inner(
+fn roll_em_inner(
     att_stats: &crate::entity::player::Stats,
     thdef: Option<MonsterId>,
     def_is_hero: bool,
@@ -862,7 +862,7 @@ unsafe fn roll_em_inner(
 
 /// prname:
 /// The print name of a combatant.
-pub unsafe fn prname(mname: Option<&str>, upper: u8) -> String {
+pub fn prname(mname: Option<&str>, upper: u8) -> String {
     let mut text = mname.unwrap_or("you").to_string();
     if upper != 0 && !text.is_empty() {
         let first = text.as_bytes()[0].to_ascii_uppercase();
@@ -873,13 +873,13 @@ pub unsafe fn prname(mname: Option<&str>, upper: u8) -> String {
 
 /// thunk:
 /// A missile hits a monster.
-pub unsafe fn thunk(
+pub fn thunk(
     weap: Option<ThingId>,
     mname: Option<&str>,
     noend: u8,
     dungeon: &Dungeon,
     to_death: &std::sync::atomic::AtomicU8,
-    weap_info: *const [ObjInfo; 10],
+    weap_info: &[ObjInfo; 10],
 ) {
     if to_death.load(Ordering::Relaxed) != 0 {
         return;
@@ -889,7 +889,7 @@ pub unsafe fn thunk(
             (matches!(o.o_type, ItemType::Weapon(_)), o.o_which)
         })
         .filter(|(is_weapon, _)| *is_weapon)
-        .map(|(_, which)| (*weap_info)[which as usize].oi_name)
+        .map(|(_, which)| weap_info[which as usize].oi_name)
     });
     if let Some(name) = weapon_name {
         addmsg_str(&format!("the {} hits ", name));
@@ -904,7 +904,7 @@ pub unsafe fn thunk(
 
 /// hit:
 /// Print a message to indicate a successful hit.
-pub unsafe fn hit(
+pub fn hit(
     er: Option<&str>,
     ee: Option<&str>,
     noend: u8,
@@ -935,7 +935,7 @@ pub unsafe fn hit(
 
 /// miss:
 /// Print a message to indicate a poor swing.
-pub unsafe fn miss(
+pub fn miss(
     er: Option<&str>,
     ee: Option<&str>,
     noend: u8,
@@ -971,13 +971,13 @@ pub unsafe fn miss(
 
 /// bounce:
 /// A missile misses a monster.
-pub unsafe fn bounce(
+pub fn bounce(
     weap: Option<ThingId>,
     mname: Option<&str>,
     noend: u8,
     dungeon: &Dungeon,
     to_death: &std::sync::atomic::AtomicU8,
-    weap_info: *const [ObjInfo; 10],
+    weap_info: &[ObjInfo; 10],
 ) {
     if to_death.load(Ordering::Relaxed) != 0 {
         return;
@@ -987,7 +987,7 @@ pub unsafe fn bounce(
             (matches!(o.o_type, ItemType::Weapon(_)), o.o_which)
         })
         .filter(|(is_weapon, _)| *is_weapon)
-        .map(|(_, which)| (*weap_info)[which as usize].oi_name)
+        .map(|(_, which)| weap_info[which as usize].oi_name)
     });
     if let Some(name) = weapon_name {
         addmsg_str(&format!("the {} misses ", name));
@@ -1002,7 +1002,7 @@ pub unsafe fn bounce(
 
 /// remove_mon:
 /// Remove a monster from the screen.
-pub unsafe fn remove_mon(
+pub fn remove_mon(
     mp: IVec2,
     tp: MonsterId,
     waskill: u8,
@@ -1012,7 +1012,7 @@ pub unsafe fn remove_mon(
     to_death: &std::sync::atomic::AtomicU8,
     kamikaze: &std::sync::atomic::AtomicU8,
     fight_flush: &std::sync::atomic::AtomicU8,
-    weap_info: *const [ObjInfo; 10],
+    weap_info: &[ObjInfo; 10],
 ) {
     let Some(mon) = Mon::get(tp, dungeon) else {
         return;
@@ -1056,7 +1056,7 @@ pub unsafe fn remove_mon(
 
 /// killed:
 /// Called to put a monster to death.
-pub unsafe fn killed(
+pub fn killed(
     tp: MonsterId,
     pr: u8,
     random: &mut Random,
@@ -1067,8 +1067,8 @@ pub unsafe fn killed(
     vf_hit: &std::sync::atomic::AtomicI32,
     fight_flush: &std::sync::atomic::AtomicU8,
     monsters: &std::sync::RwLock<[MonsterInfo; 26]>,
-    weap_info: *const [ObjInfo; 10],
-    e_levels: *const [i32; 21],
+    weap_info: &[ObjInfo; 10],
+    e_levels: &[i32; 21],
 ) {
     let Some(mon) = Mon::get(tp, dungeon) else {
         return;

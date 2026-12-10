@@ -108,20 +108,20 @@ pub struct OPTION {
     o_prompt: &'static str,
     o_target: OptTarget,
     o_str: StrTarget,
-    o_putfunc: unsafe fn(&OPTION, &AtomicI32, &AtomicU8, &AtomicU8, &AtomicU8, &LampHistory, Option<&RwLock<String>>),
-    o_getfunc: unsafe fn(&OPTION, &AtomicI32, &AtomicU8, &AtomicU8, &AtomicU8, &AtomicU8, &CommandValue<Direction>, &LampHistory, Option<&RwLock<String>>) -> i32,
+    o_putfunc: fn(&OPTION, &AtomicI32, &AtomicU8, &AtomicU8, &AtomicU8, &LampHistory, Option<&RwLock<String>>),
+    o_getfunc: fn(&OPTION, &AtomicI32, &AtomicU8, &AtomicU8, &AtomicU8, &AtomicU8, &CommandValue<Direction>, &LampHistory, Option<&RwLock<String>>) -> i32,
 }
 
 
-unsafe fn hero_pos() -> IVec2 {
+fn hero_pos() -> IVec2 {
     crate::dungeon::DUNGEON.player.pos()
 }
 
-unsafe fn proom_ptr() -> Option<usize> {
+fn proom_ptr() -> Option<usize> {
     crate::dungeon::DUNGEON.player.room()
 }
 
-unsafe fn option_list() -> [OPTION; 9] {
+fn option_list() -> [OPTION; 9] {
     [
         OPTION {
             o_name: "flush",
@@ -198,7 +198,7 @@ unsafe fn option_list() -> [OPTION; 9] {
     ]
 }
 
-unsafe fn paint(s: &str) {
+fn paint(s: &str) {
     crate::ui::terminal::UI.write_text(s);
 }
 
@@ -219,17 +219,17 @@ fn set_str_target(storage: Option<&RwLock<String>>, value: String) {
     }
 }
 
-unsafe fn pr_optname_slot(op: &OPTION) {
+fn pr_optname_slot(op: &OPTION) {
     let out = format!("{} (\"{}\"): ", op.o_prompt, op.o_name);
     paint(&out);
 }
 
-pub unsafe fn option() {
+pub fn option() {
     let state = &crate::dungeon::DUNGEON.command_state;
     option_with_run_control(&state.door_stop, &state.runch);
 }
 
-pub(crate) unsafe fn option_with_run_control(door_stop: &AtomicU8, runch: &CommandValue<Direction>) {
+pub(crate) fn option_with_run_control(door_stop: &AtomicU8, runch: &CommandValue<Direction>) {
     let dungeon = &crate::dungeon::DUNGEON;
     let string_for = |item: &OPTION| item.o_str.storage(dungeon.whoami_storage(), dungeon.fruit_storage(), dungeon.file_name_storage());
     let flag_for = |item: &OPTION| item.o_target.bool_flag().unwrap_or(BoolFlag::Tombstone).atomic(
@@ -269,24 +269,24 @@ pub(crate) unsafe fn option_with_run_control(door_stop: &AtomicU8, runch: &Comma
     dungeon.command_state.after.store(false as u8, Ordering::Relaxed);
 }
 
-unsafe fn put_bool(_op: &OPTION, _inventory_index: &AtomicI32, flag: &AtomicU8, _jump: &AtomicU8, _firstmove: &AtomicU8, _history: &LampHistory, _string: Option<&RwLock<String>>) {
+fn put_bool(_op: &OPTION, _inventory_index: &AtomicI32, flag: &AtomicU8, _jump: &AtomicU8, _firstmove: &AtomicU8, _history: &LampHistory, _string: Option<&RwLock<String>>) {
     let on = BoolFlag::get(flag);
     crate::ui::terminal::UI.write_text(if on { "True" } else { "False" });
 }
 
-unsafe fn put_str(op: &OPTION, _inventory_index: &AtomicI32, _flag: &AtomicU8, _jump: &AtomicU8, _firstmove: &AtomicU8, _history: &LampHistory, string: Option<&RwLock<String>>) {
+fn put_str(op: &OPTION, _inventory_index: &AtomicI32, _flag: &AtomicU8, _jump: &AtomicU8, _firstmove: &AtomicU8, _history: &LampHistory, string: Option<&RwLock<String>>) {
     let text = str_target_value(op.o_str, string);
     crate::ui::terminal::UI.write_text(&text);
 }
 
-unsafe fn put_inv_t(_op: &OPTION, inventory_index: &AtomicI32, _flag: &AtomicU8, _jump: &AtomicU8, _firstmove: &AtomicU8, _history: &LampHistory, _string: Option<&RwLock<String>>) {
+fn put_inv_t(_op: &OPTION, inventory_index: &AtomicI32, _flag: &AtomicU8, _jump: &AtomicU8, _firstmove: &AtomicU8, _history: &LampHistory, _string: Option<&RwLock<String>>) {
     let idx = inventory_index.load(Ordering::Relaxed) as usize;
     if idx < INV_T_NAME_LEN {
         crate::ui::terminal::UI.write_text(&crate::game::globals::inv_t_name(idx));
     }
 }
 
-unsafe fn get_bool(op: &OPTION, _inventory_index: &AtomicI32, flag: &AtomicU8, _jump: &AtomicU8, _firstmove: &AtomicU8, _door_stop: &AtomicU8, _runch: &CommandValue<Direction>, _history: &LampHistory, _string: Option<&RwLock<String>>) -> i32 {
+fn get_bool(op: &OPTION, _inventory_index: &AtomicI32, flag: &AtomicU8, _jump: &AtomicU8, _firstmove: &AtomicU8, _door_stop: &AtomicU8, _runch: &CommandValue<Direction>, _history: &LampHistory, _string: Option<&RwLock<String>>) -> i32 {
     let Some(_) = op.o_target.bool_flag() else {
         return NORM;
     };
@@ -312,7 +312,7 @@ unsafe fn get_bool(op: &OPTION, _inventory_index: &AtomicI32, flag: &AtomicU8, _
     NORM
 }
 
-unsafe fn get_sf(op: &OPTION, inventory_index: &AtomicI32, flag: &AtomicU8, jump: &AtomicU8, firstmove: &AtomicU8, door_stop: &AtomicU8, runch: &CommandValue<Direction>, history: &LampHistory, string: Option<&RwLock<String>>) -> i32 {
+fn get_sf(op: &OPTION, inventory_index: &AtomicI32, flag: &AtomicU8, jump: &AtomicU8, firstmove: &AtomicU8, door_stop: &AtomicU8, runch: &CommandValue<Direction>, history: &LampHistory, string: Option<&RwLock<String>>) -> i32 {
     let Some(_) = op.o_target.bool_flag() else {
         return NORM;
     };
@@ -357,7 +357,7 @@ fn edit_bool(flag: &AtomicU8, key: i32) -> Option<i32> {
 
 /// Reads a line of text starting from `initial`. Returns the
 /// edited text on success, or `None` if the user pressed ESCAPE.
-pub unsafe fn read_line(initial: &str) -> Option<String> {
+pub fn read_line(initial: &str) -> Option<String> {
     let mut buf: Vec<u8> = initial.as_bytes().to_vec();
 
     let origin = crate::ui::terminal::UI.cursor_pos();
@@ -405,7 +405,7 @@ pub unsafe fn read_line(initial: &str) -> Option<String> {
 
 /// Read a line of text and store it in the option's
 /// target. Returns the legacy `get_str` status code.
-pub unsafe fn get_str(op: &OPTION, _inventory_index: &AtomicI32, _flag: &AtomicU8, _jump: &AtomicU8, _firstmove: &AtomicU8, _door_stop: &AtomicU8, _runch: &CommandValue<Direction>, _history: &LampHistory, string: Option<&RwLock<String>>) -> i32 {
+pub fn get_str(op: &OPTION, _inventory_index: &AtomicI32, _flag: &AtomicU8, _jump: &AtomicU8, _firstmove: &AtomicU8, _door_stop: &AtomicU8, _runch: &CommandValue<Direction>, _history: &LampHistory, string: Option<&RwLock<String>>) -> i32 {
     edit_string(op.o_str, string, |initial| read_line(initial))
 }
 
@@ -420,7 +420,7 @@ fn edit_string(target: StrTarget, string: Option<&RwLock<String>>, read: impl Fn
     }
 }
 
-unsafe fn get_inv_t(_op: &OPTION, inventory_index: &AtomicI32, _flag: &AtomicU8, _jump: &AtomicU8, _firstmove: &AtomicU8, _door_stop: &AtomicU8, _runch: &CommandValue<Direction>, _history: &LampHistory, _string: Option<&RwLock<String>>) -> i32 {
+fn get_inv_t(_op: &OPTION, inventory_index: &AtomicI32, _flag: &AtomicU8, _jump: &AtomicU8, _firstmove: &AtomicU8, _door_stop: &AtomicU8, _runch: &CommandValue<Direction>, _history: &LampHistory, _string: Option<&RwLock<String>>) -> i32 {
     let mut bad = true;
 
     let origin = crate::ui::terminal::UI.cursor_pos();
@@ -467,13 +467,13 @@ fn edit_inventory_index(index: &AtomicI32, key: i32) -> Option<i32> {
 
 /// Parse a `ROGUEOPTS`-style string, applying each recognised option. The
 /// string is processed as Rust `&str`; no C string calls are used.
-pub unsafe fn parse_opts(s: &str) {
+pub fn parse_opts(s: &str) {
     let dungeon = &crate::dungeon::DUNGEON;
     parse_opts_with_inventory_index(s, dungeon.inventory_display_index_atomic(), dungeon.fight_flush_atomic(), dungeon.jump_atomic(), dungeon.see_floor_atomic(), dungeon.passgo_atomic(), dungeon.tombstone_atomic(), dungeon.home_storage(), dungeon.file_name_storage(), dungeon.whoami_storage(), dungeon.fruit_storage());
 }
 
 /// Parse options with the inventory setting supplied as an individual dependency.
-unsafe fn parse_opts_with_inventory_index(s: &str, inventory_index: &AtomicI32, fight_flush: &AtomicU8, jump: &AtomicU8, see_floor: &AtomicU8, passgo: &AtomicU8, tombstone: &AtomicU8, home: &RwLock<String>, file: &RwLock<String>, name_storage: &RwLock<String>, fruit: &RwLock<String>) {
+fn parse_opts_with_inventory_index(s: &str, inventory_index: &AtomicI32, fight_flush: &AtomicU8, jump: &AtomicU8, see_floor: &AtomicU8, passgo: &AtomicU8, tombstone: &AtomicU8, home: &RwLock<String>, file: &RwLock<String>, name_storage: &RwLock<String>, fruit: &RwLock<String>) {
     let bytes = s.as_bytes();
     let mut i = 0usize;
     let option_list = option_list();
@@ -587,7 +587,7 @@ mod tests {
         let dungeon = crate::dungeon::Dungeon::empty();
         let other = crate::dungeon::Dungeon::empty();
         dungeon.set_home("/test-home/".to_owned());
-        unsafe {
+        {
             parse_opts_with_inventory_index("file=~chosen.save", dungeon.inventory_display_index_atomic(),
                 dungeon.fight_flush_atomic(), dungeon.jump_atomic(), dungeon.see_floor_atomic(),
                 dungeon.passgo_atomic(), dungeon.tombstone_atomic(), dungeon.home_storage(),
@@ -640,7 +640,7 @@ mod tests {
                 assert_eq!(edit_bool(flag, key), result);
                 assert!(!BoolFlag::get(flag), "cancel/accept without change: {name}");
             }
-            unsafe { parse_opts_with_inventory_index(name, &index, first.fight_flush_atomic(),
+            { parse_opts_with_inventory_index(name, &index, first.fight_flush_atomic(),
                 first.jump_atomic(), first.see_floor_atomic(), first.passgo_atomic(), first.tombstone_atomic(), first.home_storage(), first.file_name_storage(), first.whoami_storage(), first.fruit_storage()); }
             assert!(BoolFlag::get(flag));
             assert_eq!(BoolFlag::get(other), other_value);
@@ -662,18 +662,18 @@ mod tests {
     fn option_display_callbacks_observe_live_individual_flags() {
         let dungeon = crate::dungeon::Dungeon::empty();
         let index = AtomicI32::new(0);
-        let options = unsafe { option_list() };
+        let options = option_list();
         for op in options.iter().take(5) {
             let flag = op.o_target.bool_flag().unwrap().atomic(dungeon.fight_flush_atomic(),
                 dungeon.jump_atomic(), dungeon.see_floor_atomic(), dungeon.passgo_atomic(), dungeon.tombstone_atomic());
             BoolFlag::set(flag, false);
             crate::ui::terminal::UI.move_cursor(IVec2::ZERO);
-            unsafe { (op.o_putfunc)(op, &index, flag, dungeon.jump_atomic(), &dungeon.command_state.firstmove, &dungeon.lamp_history, None); }
+            (op.o_putfunc)(op, &index, flag, dungeon.jump_atomic(), &dungeon.command_state.firstmove, &dungeon.lamp_history, None);
             assert_eq!(crate::draw::screen_glyph_at(IVec2::ZERO), 'F');
             let callback = || BoolFlag::set(flag, true);
             callback();
             crate::ui::terminal::UI.move_cursor(IVec2::ZERO);
-            unsafe { (op.o_putfunc)(op, &index, flag, dungeon.jump_atomic(), &dungeon.command_state.firstmove, &dungeon.lamp_history, None); }
+            (op.o_putfunc)(op, &index, flag, dungeon.jump_atomic(), &dungeon.command_state.firstmove, &dungeon.lamp_history, None);
             assert_eq!(crate::draw::screen_glyph_at(IVec2::ZERO), 'T');
         }
         crate::ui::terminal::UI.clear();
@@ -729,19 +729,19 @@ mod tests {
         let index = AtomicI32::new(-99);
         let dungeon = crate::dungeon::Dungeon::empty();
         for (text, value) in [("inven=O", INV_OVER), ("inven=S", INV_SLOW), ("inven=C", INV_CLEAR)] {
-            unsafe { parse_opts_with_inventory_index(text, &index, dungeon.fight_flush_atomic(), dungeon.jump_atomic(), dungeon.see_floor_atomic(), dungeon.passgo_atomic(), dungeon.tombstone_atomic(), dungeon.home_storage(), dungeon.file_name_storage(), dungeon.whoami_storage(), dungeon.fruit_storage()); }
+            parse_opts_with_inventory_index(text, &index, dungeon.fight_flush_atomic(), dungeon.jump_atomic(), dungeon.see_floor_atomic(), dungeon.passgo_atomic(), dungeon.tombstone_atomic(), dungeon.home_storage(), dungeon.file_name_storage(), dungeon.whoami_storage(), dungeon.fruit_storage());
             assert_eq!(index.load(Ordering::Relaxed), value);
         }
-        unsafe { parse_opts_with_inventory_index("inven=X", &index, dungeon.fight_flush_atomic(), dungeon.jump_atomic(), dungeon.see_floor_atomic(), dungeon.passgo_atomic(), dungeon.tombstone_atomic(), dungeon.home_storage(), dungeon.file_name_storage(), dungeon.whoami_storage(), dungeon.fruit_storage()); }
+        parse_opts_with_inventory_index("inven=X", &index, dungeon.fight_flush_atomic(), dungeon.jump_atomic(), dungeon.see_floor_atomic(), dungeon.passgo_atomic(), dungeon.tombstone_atomic(), dungeon.home_storage(), dungeon.file_name_storage(), dungeon.whoami_storage(), dungeon.fruit_storage());
         assert_eq!(index.load(Ordering::Relaxed), INV_CLEAR);
     }
 
     #[test]
     fn terse_is_not_a_runtime_option() {
-        let options = unsafe { option_list() };
+        let options = option_list();
         assert_eq!(options.len(), 9);
         assert!(options.iter().all(|option| option.o_name != "terse"));
-        unsafe { parse_opts("terse") };
+        parse_opts("terse");
         const VERBOSE: bool = crate::game::globals::terse == 0;
         assert!(VERBOSE);
     }

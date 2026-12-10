@@ -256,7 +256,7 @@ use crate::game::globals::{a_class, terse};
 // ─── Exported functions ───────────────────────────────────────────────────────
 
 /// Roll up the starting player: give food, armor, weapons, and arrows.
-pub unsafe fn init_player(dungeon: &Dungeon) {
+pub fn init_player(dungeon: &Dungeon) {
     dungeon.player.set_stats(dungeon.player.max_stats());
     dungeon.player.food_left.store(HUNGERTIME, Ordering::Relaxed);
 
@@ -332,7 +332,7 @@ pub unsafe fn init_player(dungeon: &Dungeon) {
 }
 
 /// Assign a random colour from [`crate::colors::POTION_COLORS`] to each potion.
-pub unsafe fn init_colors(dungeon: &Dungeon) {
+pub fn init_colors(dungeon: &Dungeon) {
     // Local `used[]` scratch array (mirrors the C-side `static bool used[]`,
     // which was reset at the start of every init routine anyway; the Rust local
     // is zero-initialised for free).
@@ -359,7 +359,7 @@ pub unsafe fn init_colors(dungeon: &Dungeon) {
 /// Builds each name as an owned Rust [`String`] and stores it in
 /// [`crate::dungeon::Dungeon`], preserving the syllable, word-count, and
 /// `MAXNAME` length limits of the original C routine.
-pub unsafe fn init_names(dungeon: &Dungeon) {
+pub fn init_names(dungeon: &Dungeon) {
     let names = (0..MAXSCROLLS).map(|_| {
         let mut name = String::new();
         let mut nwords = {
@@ -393,7 +393,7 @@ pub unsafe fn init_names(dungeon: &Dungeon) {
 }
 
 /// Assign a random stone setting to each ring type.
-pub unsafe fn init_stones(dungeon: &Dungeon) {
+pub fn init_stones(dungeon: &Dungeon) {
     let mut used = [0u8; NSTONES];
     let mut names = [""; MAXRINGS];
     for i in 0..MAXRINGS {
@@ -414,7 +414,7 @@ pub unsafe fn init_stones(dungeon: &Dungeon) {
 }
 
 /// Assign random wood / metal materials to wands and staves.
-pub unsafe fn init_materials(dungeon: &Dungeon) {
+pub fn init_materials(dungeon: &Dungeon) {
     let mut used = [0u8; NWOOD];
     let mut metused: [u8; NMETAL] = [0; NMETAL];
     let mut kinds = [""; MAXSTICKS];
@@ -457,7 +457,7 @@ pub unsafe fn init_materials(dungeon: &Dungeon) {
 /// Accumulate cumulative probabilities for one item-info table.
 ///
 /// Mirrors the C `sumprobs(struct obj_info *info, int bound)`.
-pub unsafe fn sumprobs(info: &mut [ObjInfo], bound: usize) {
+pub fn sumprobs(info: &mut [ObjInfo], bound: usize) {
     let mut i = 1usize;
     while i < bound {
         info[i].oi_prob += info[i - 1].oi_prob;
@@ -466,7 +466,7 @@ pub unsafe fn sumprobs(info: &mut [ObjInfo], bound: usize) {
 }
 
 /// Initialize cumulative probabilities for all item types.
-pub unsafe fn init_probs(dungeon: &Dungeon) {
+pub fn init_probs(dungeon: &Dungeon) {
     sumprobs(&mut dungeon.things.write().unwrap()[..], NUMTHINGS);
     sumprobs(&mut dungeon.pot_info.write().unwrap()[..], MAXPOTIONS);
     sumprobs(&mut dungeon.scr_info.write().unwrap()[..], MAXSCROLLS);
@@ -478,7 +478,7 @@ pub unsafe fn init_probs(dungeon: &Dungeon) {
 
 /// Return a random colour if the player is hallucinating, otherwise
 /// return the supplied colour unchanged.
-pub unsafe fn pick_color(col: &'static str, random: &mut Random) -> &'static str {
+pub fn pick_color(col: &'static str, random: &mut Random) -> &'static str {
     if DUNGEON.player.has_flag(MonsterFlags::HALU) {
         crate::colors::random_color(random)
     } else {

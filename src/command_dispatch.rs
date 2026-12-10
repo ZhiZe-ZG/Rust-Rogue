@@ -218,7 +218,7 @@ fn cstr_at(s: &str) -> String {
 /// Message state is owned by `crate::ui::terminal::UI`.
 /// Repeat counts and command history are owned by the supplied `CommandState`.
 /// Wizard mode is queried and updated through `crate::wizard` accessors.
-pub(crate) unsafe fn do_command(dungeon: &Dungeon, ui: &UiState, mut read_input: impl FnMut() -> Command) {
+pub(crate) fn do_command(dungeon: &Dungeon, ui: &UiState, mut read_input: impl FnMut() -> Command) {
     let command_state = &dungeon.command_state;
     let should_stop = || !dungeon.playing()
         || (std::ptr::eq(dungeon, &DUNGEON) && crate::startup::exit_requested());
@@ -303,7 +303,7 @@ pub(crate) unsafe fn do_command(dungeon: &Dungeon, ui: &UiState, mut read_input:
 }
 
 /// Execute a selected command and return the tile code for any pending pickup.
-unsafe fn execute_command(dungeon: &Dungeon, ui: &UiState, mut command: Command) -> Option<u8> {
+fn execute_command(dungeon: &Dungeon, ui: &UiState, mut command: Command) -> Option<u8> {
     let command_state = &dungeon.command_state;
     let mut pickup = None;
     if command_state.count.load(Ordering::Relaxed) != 0 && command_state.running.load(Ordering::Relaxed) == 0 {
@@ -374,7 +374,7 @@ unsafe fn execute_command(dungeon: &Dungeon, ui: &UiState, mut command: Command)
                     dungeon.passgo_atomic(), &command_state.runch, &dungeon.lamp_history,
                     &command_state.count, &command_state.no_command,
                     &dungeon.group, &command_state.has_hit, &weap_names,
-                    &terse, &dungeon.player.max_stats, &dungeon.player.quiet,
+                    terse, &dungeon.player.max_stats, &dungeon.player.quiet,
                     &command_state.kamikaze, &command_state.vf_hit, dungeon.fight_flush_atomic(),
                     &dungeon.monster_info, &e_levels,
                     dungeon.jump_atomic(),
@@ -1036,22 +1036,22 @@ mod command_loop_tests {
         let control_ui = UiState::new();
         let mut other_turns = 0;
         let mut play_other = || {
-            unsafe { do_command(&second, &second_ui, || Command::Rest) };
+            do_command(&second, &second_ui, || Command::Rest);
             other_turns += 1;
         };
 
         for command in [Command::Move(Direction::East), Command::Rest, Command::Move(Direction::East)] {
-            unsafe { do_command(&first, &first_ui, || command) };
+            do_command(&first, &first_ui, || command);
             play_other();
-            unsafe { do_command(&control, &control_ui, || command) };
+            do_command(&control, &control_ui, || command);
         }
         for dungeon in [&first, &control] {
             dungeon.command_state.no_command.store(1, Ordering::Relaxed);
             dungeon.player.remove_flag(super::MonsterFlags::RUN);
         }
-        unsafe { do_command(&first, &first_ui, || panic!("cooldown consumed input")) };
+        do_command(&first, &first_ui, || panic!("cooldown consumed input"));
         play_other();
-        unsafe { do_command(&control, &control_ui, || panic!("cooldown consumed input")) };
+        do_command(&control, &control_ui, || panic!("cooldown consumed input"));
 
         assert_eq!(first.player.pos(), IVec2::new(12, 10));
         assert_eq!(first.player.pos(), control.player.pos());
@@ -1127,7 +1127,7 @@ mod command_loop_tests {
         state.last_dir.set(Direction::West);
         state.run_command.set(Command::Run(Direction::East));
         for direction in [Direction::North, Direction::SouthWest, Direction::None] {
-            unsafe { crate::entity::player::do_run(direction, &running, &after, &state.runch); }
+            crate::entity::player::do_run(direction, &running, &after, &state.runch);
             assert_eq!(running.load(Ordering::Relaxed), 1);
             assert_eq!(after.load(Ordering::Relaxed), 0);
             assert_eq!(state.next_command(true, state.runch.get(), || panic!("automatic run read input")),
@@ -1178,7 +1178,7 @@ mod command_loop_tests {
         assert_eq!(state.l_last_dir.get(), Direction::North);
         assert_eq!(state.l_last_pick.get(), Some(id));
 
-        unsafe {
+        {
             crate::item::pack::reset_last(
                 state.l_last_comm.get(), state.l_last_dir.get(), state.l_last_pick.get(),
                 &state.last_comm, &state.last_dir, &state.last_pick,
@@ -1262,7 +1262,7 @@ mod command_loop_tests {
 /// What to do with an illegal command.
 ///
 /// Uses dungeon-owned repeat count and UI-owned message-saving state.
-pub unsafe fn illcom(command: Command) {
+pub fn illcom(command: Command) {
     crate::ui::terminal::UI.save_msg.store(0, Ordering::Relaxed);
     DUNGEON.command_state.count.store(0, Ordering::Relaxed);
     msg_str(&format!(
@@ -1279,11 +1279,11 @@ pub unsafe fn illcom(command: Command) {
 ///
 /// Uses dungeon-owned repeat count and globals: hero, player, places (via chat/flat), running,
 /// terse, tr_name.
-pub unsafe fn search(random: &mut Random) {
+pub fn search(random: &mut Random) {
     search_in(&DUNGEON, &crate::ui::terminal::UI, random);
 }
 
-pub(crate) unsafe fn search_in(dungeon: &Dungeon, ui: &UiState, random: &mut Random) {
+pub(crate) fn search_in(dungeon: &Dungeon, ui: &UiState, random: &mut Random) {
     let state = &dungeon.command_state;
     let hero = dungeon.player.pos();
     let ey = hero.y + 1;
@@ -1373,7 +1373,7 @@ pub(crate) unsafe fn search_in(dungeon: &Dungeon, ui: &UiState, random: &mut Ran
 /// He wants to go down a level.
 ///
 /// Uses globals: hero, places (via chat), level, seenstairs.
-pub unsafe fn d_level() {
+pub fn d_level() {
     if levit_check() != 0 {
         return;
     }
@@ -1391,7 +1391,7 @@ pub unsafe fn d_level() {
 /// He wants to go up a level.
 ///
 /// Uses globals: hero, places (via chat), amulet, level.
-pub unsafe fn u_level() {
+pub fn u_level() {
     if levit_check() != 0 {
         return;
     }
@@ -1420,7 +1420,7 @@ pub unsafe fn u_level() {
 /// appropriate message.
 ///
 /// Uses globals: player.
-pub unsafe fn levit_check() -> u8 {
+pub fn levit_check() -> u8 {
     if !player_has(MonsterFlags::LEVIT) {
         return false as u8;
     }
@@ -1435,7 +1435,7 @@ pub unsafe fn levit_check() -> u8 {
 ///
 /// Uses dungeon-owned appearance names and global item identification tables,
 /// terse, and UI-owned message state.
-pub unsafe fn call() {
+pub fn call() {
     let arm_names = DUNGEON.arm_info.read().unwrap().clone();
     let pot_names = DUNGEON.pot_info.read().unwrap().clone();
     let ring_names = DUNGEON.ring_info.read().unwrap().clone();
@@ -1539,7 +1539,7 @@ pub unsafe fn call() {
 /// Print the currently equipped weapon/armor/ring, identified by arena handle.
 ///
 /// Uses globals: after, terse. Equipment suffixes are suppressed by value.
-pub unsafe fn current(cur: Option<crate::item::arena::ThingId>, how: &str, where_: &str) {
+pub fn current(cur: Option<crate::item::arena::ThingId>, how: &str, where_: &str) {
     DUNGEON.command_state.after.store(false as u8, Ordering::Relaxed);
     if let Some(id) = cur {
         if terse == 0 {
@@ -1577,7 +1577,7 @@ pub unsafe fn current(cur: Option<crate::item::arena::ThingId>, how: &str, where
 /// Wizard command to list the objects on the current level.
 ///
 /// Uses globals: lvl_obj, mlist.
-pub unsafe fn pr_list() {
+pub fn pr_list() {
     for obj in crate::game::item_ids() {
         let arm_names = DUNGEON.arm_info.read().unwrap().clone();
         let pot_names = DUNGEON.pot_info.read().unwrap().clone();

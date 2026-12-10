@@ -49,17 +49,17 @@ fn proom() -> Option<usize> {
 }
 
 #[inline]
-unsafe fn flat(y: i32, x: i32) -> u8 {
+fn flat(y: i32, x: i32) -> u8 {
     draw::flat_at(y, x)
 }
 
 #[inline]
-unsafe fn chat(y: i32, x: i32) -> i32 {
+fn chat(y: i32, x: i32) -> i32 {
     draw::cell_glyph(y, x) as u8 as i32
 }
 
 #[inline]
-unsafe fn get_num() -> i32 {
+fn get_num() -> i32 {
     let mut value = 0;
     let mut ch = readchar();
     while ch == (b' ' as i32) || ch == (b'\t' as i32) {
@@ -81,7 +81,7 @@ use crate::game::globals::{
     a_class, terse,
 };
 
-pub unsafe fn whatis(insist: u8, filter: ItemFilter) {
+pub fn whatis(insist: u8, filter: ItemFilter) {
     let pack = DUNGEON.player.pack();
     if pack.is_empty() {
         msg_str("you don't have anything in your pack to identify");
@@ -150,7 +150,7 @@ pub unsafe fn whatis(insist: u8, filter: ItemFilter) {
         &pot_names, &ring_names, &scr_names, &weap_names, &ws_names));
 }
 
-pub unsafe fn set_know_id(id: ThingId, info: &mut [ObjInfo]) {
+pub fn set_know_id(id: ThingId, info: &mut [ObjInfo]) {
     let idx = DUNGEON.objects.with_object(id, |o| o.o_which).unwrap_or(0) as usize;
     if let Some(item) = info.get_mut(idx) {
         item.oi_know = true;
@@ -173,7 +173,7 @@ pub fn type_name(filter: ItemFilter) -> &'static str {
     }
 }
 
-pub unsafe fn create_obj() {
+pub fn create_obj() {
     if !master_enabled() {
         return;
     }
@@ -299,12 +299,12 @@ pub unsafe fn create_obj() {
         &weap_names, &ws_names);
 }
 
-pub unsafe fn teleport(random: &mut Random, see_floor: &std::sync::atomic::AtomicU8, jump: &std::sync::atomic::AtomicU8, firstmove: &std::sync::atomic::AtomicU8, door_stop: &std::sync::atomic::AtomicU8, runch: &crate::command_dispatch::CommandValue<crate::direction::Direction>, history: &crate::dungeon::LampHistory, no_move: &std::sync::atomic::AtomicI32) {
+pub fn teleport(random: &mut Random, see_floor: &std::sync::atomic::AtomicU8, jump: &std::sync::atomic::AtomicU8, firstmove: &std::sync::atomic::AtomicU8, door_stop: &std::sync::atomic::AtomicU8, runch: &crate::command_dispatch::CommandValue<crate::direction::Direction>, history: &crate::dungeon::LampHistory, no_move: &std::sync::atomic::AtomicI32) {
     teleport_in(&DUNGEON, &crate::ui::terminal::UI, random, see_floor, jump, firstmove,
         door_stop, runch, history, no_move);
 }
 
-pub(crate) unsafe fn teleport_in(dungeon: &crate::dungeon::Dungeon, ui: &crate::ui::terminal::UiState, random: &mut Random, see_floor: &std::sync::atomic::AtomicU8, jump: &std::sync::atomic::AtomicU8, firstmove: &std::sync::atomic::AtomicU8, door_stop: &std::sync::atomic::AtomicU8, runch: &crate::command_dispatch::CommandValue<crate::direction::Direction>, history: &crate::dungeon::LampHistory, no_move: &std::sync::atomic::AtomicI32) {
+pub(crate) fn teleport_in(dungeon: &crate::dungeon::Dungeon, ui: &crate::ui::terminal::UiState, random: &mut Random, see_floor: &std::sync::atomic::AtomicU8, jump: &std::sync::atomic::AtomicU8, firstmove: &std::sync::atomic::AtomicU8, door_stop: &std::sync::atomic::AtomicU8, runch: &crate::command_dispatch::CommandValue<crate::direction::Direction>, history: &crate::dungeon::LampHistory, no_move: &std::sync::atomic::AtomicI32) {
     let mut c = dungeon.find_floor(None, 0, true, random).unwrap_or(IVec2::ZERO);
     let mut hero = dungeon.player.pos();
 
@@ -336,7 +336,7 @@ pub(crate) unsafe fn teleport_in(dungeon: &crate::dungeon::Dungeon, ui: &crate::
     }
 }
 
-pub unsafe fn show_map() {
+pub fn show_map() {
     if !master_enabled() {
         return;
     }
@@ -372,7 +372,7 @@ mod tests {
 
     #[test]
     fn set_know_marks_object_known() {
-        unsafe {
+        {
             let id = crate::item::arena::new_item_id(&DUNGEON.objects);
             DUNGEON.objects.with_object_mut(id, |o| {
                 o.o_type = ItemType::SCROLL;

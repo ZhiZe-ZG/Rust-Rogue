@@ -17,7 +17,7 @@ fn passages_are_valid_locations_without_a_room() {
     set_huh_string("previous message");
     set_mpos(0);
 
-    unsafe {
+    {
         assert_eq!(roomin(IVec2::new(3, 3), &DUNGEON), Some(0));
         assert_eq!(huh_string(), "previous message");
 

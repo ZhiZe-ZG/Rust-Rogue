@@ -48,15 +48,15 @@ fn vowelstr(s: &str) -> &'static str {
 }
 
 #[inline]
-unsafe fn center_string(s: &str) -> i32 {
+fn center_string(s: &str) -> i32 {
     28 - (((s.len() as i32) + 1) / 2)
 }
 
-pub unsafe fn center(s: &str) -> i32 {
+pub fn center(s: &str) -> i32 {
     center_string(s)
 }
 
-pub unsafe fn killname(monst: u8, doart: bool) -> String {
+pub fn killname(monst: u8, doart: bool) -> String {
     let mut article = false;
     let mut name = String::from("Wally the Wonder Badger");
     if (monst as u8).is_ascii_uppercase() {
@@ -89,7 +89,7 @@ pub unsafe fn killname(monst: u8, doart: bool) -> String {
     name
 }
 
-pub unsafe fn death_monst() -> u8 {
+pub fn death_monst() -> u8 {
     static POSS: [u8; 33] = [
         b'A' as u8, b'B' as u8, b'C' as u8, b'D' as u8, b'E' as u8, b'F' as u8, b'G' as u8,
         b'H' as u8, b'I' as u8, b'J' as u8, b'K' as u8, b'L' as u8, b'M' as u8, b'N' as u8,
@@ -105,7 +105,7 @@ pub unsafe fn death_monst() -> u8 {
     POSS[idx]
 }
 
-pub unsafe fn score(amount: i32, flags: i32, monst: u8) {
+pub fn score(amount: i32, flags: i32, monst: u8) {
     let mut top_ten = Vec::with_capacity(NUMSCORES as usize);
     for _ in 0..NUMSCORES as usize {
         top_ten.push(Score {
@@ -130,7 +130,8 @@ pub unsafe fn score(amount: i32, flags: i32, monst: u8) {
 
     let mut sc2 = None;
     {
-        let uid = libc::getuid() as u32;
+        // SAFETY: getuid takes no arguments and returns the real user ID.
+        let uid = unsafe { libc::getuid() } as u32;
         let mut insert_at = top_ten.len();
 
         for (idx, entry) in top_ten.iter().enumerate() {
@@ -234,7 +235,7 @@ pub unsafe fn score(amount: i32, flags: i32, monst: u8) {
     }
 }
 
-pub unsafe fn death(monst: u8) {
+pub fn death(monst: u8) {
     let killer = killname(monst, false);
     let show_tombstone = DUNGEON.tombstone();
     let penalty = DUNGEON.player.purse.load(Ordering::Relaxed) / 10;
@@ -250,7 +251,7 @@ pub unsafe fn death(monst: u8) {
     crate::startup::request_exit(0);
 }
 
-unsafe fn render_death(monst: u8, killer: &str, show_tombstone: bool) {
+fn render_death(monst: u8, killer: &str, show_tombstone: bool) {
     if !show_tombstone {
         // Legacy C path: print a compact death message when tombstones are disabled.
         crate::ui::terminal::UI.write_text_at(IVec2::new(0, 23), "Killed by ");
@@ -329,7 +330,7 @@ unsafe fn render_death(monst: u8, killer: &str, show_tombstone: bool) {
 
 }
 
-pub unsafe fn total_winner() {
+pub fn total_winner() {
     let lines = [
         "                                                               \n",
         "  @   @               @   @           @          @@@  @     @  \n",
@@ -429,14 +430,14 @@ mod tests {
         let old_flag = DUNGEON.tombstone();
         DUNGEON.set_tombstone(true);
         crate::ui::terminal::UI.clear();
-        unsafe { render_death(b's', "starvation", false); }
+        render_death(b's', "starvation", false);
         assert_eq!(crate::draw::screen_glyph_at(IVec2::new(0, 23)), 'K');
         DUNGEON.set_tombstone(false);
         crate::ui::terminal::UI.clear();
-        unsafe { render_death(b's', "starvation", true); }
+        render_death(b's', "starvation", true);
         assert_eq!(crate::draw::screen_glyph_at(IVec2::new(0, 23)), ' ');
         // Centered killer text is part of the graphic path, not the compact path.
-        assert_eq!(crate::draw::screen_glyph_at(IVec2::new(unsafe { center_string("starvation") } as i32, 17)), 's');
+        assert_eq!(crate::draw::screen_glyph_at(IVec2::new(center_string("starvation") as i32, 17)), 's');
         DUNGEON.set_tombstone(old_flag);
         crate::ui::terminal::UI.clear();
     }
@@ -444,14 +445,14 @@ mod tests {
     #[test]
     fn center_keeps_text_centered() {
         assert_eq!(
-            unsafe { center("You") },
+            center("You"),
             28 - ((("You".len() as i32) + 1) / 2)
         );
     }
 
     #[test]
     fn killname_uses_monster_names() {
-        let s = unsafe { killname(b'F' as u8, false) };
+        let s = killname(b'F' as u8, false);
         assert!(!s.is_empty());
     }
 }

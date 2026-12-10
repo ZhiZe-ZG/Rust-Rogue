@@ -63,11 +63,11 @@ fn monster_view(dungeon: &Dungeon, id: crate::game::MonsterId) -> Option<(IVec2,
 // ─── Daemon / fuse callbacks ──────────────────────────────────────────────────
 
 /// Apply the effects of searching and teleportation rings.
-pub unsafe fn ring_effects(random: &mut Random, no_move: &std::sync::atomic::AtomicI32) {
+pub fn ring_effects(random: &mut Random, no_move: &std::sync::atomic::AtomicI32) {
     ring_effects_in(&DUNGEON, &crate::ui::terminal::UI, random, no_move);
 }
 
-pub(crate) unsafe fn ring_effects_in(dungeon: &Dungeon, ui: &crate::ui::terminal::UiState, random: &mut Random, no_move: &std::sync::atomic::AtomicI32) {
+pub(crate) fn ring_effects_in(dungeon: &Dungeon, ui: &crate::ui::terminal::UiState, random: &mut Random, no_move: &std::sync::atomic::AtomicI32) {
     let equipment = dungeon.player.equipment();
     for hand in 0..2usize {
         match equipment.ring_type(hand) {
@@ -85,11 +85,11 @@ pub(crate) unsafe fn ring_effects_in(dungeon: &Dungeon, ui: &crate::ui::terminal
 
 /// doctor:
 /// A healing daemon that restores hit points after rest.
-pub unsafe fn doctor(random: &mut Random) {
+pub fn doctor(random: &mut Random) {
     doctor_in(&DUNGEON, random);
 }
 
-pub(crate) unsafe fn doctor_in(dungeon: &Dungeon, random: &mut Random) {
+pub(crate) fn doctor_in(dungeon: &Dungeon, random: &mut Random) {
     let lv = dungeon.player.level();
     let ohp = dungeon.player.stats().hit_points;
     let quiet = dungeon.player.quiet.fetch_add(1, Ordering::Relaxed) + 1;
@@ -121,21 +121,21 @@ pub(crate) unsafe fn doctor_in(dungeon: &Dungeon, random: &mut Random) {
 
 /// swander:
 /// Called when it is time to start rolling for wandering monsters.
-pub unsafe fn swander() {
+pub fn swander() {
     swander_in(&DUNGEON);
 }
 
-pub(crate) unsafe fn swander_in(dungeon: &Dungeon) {
+pub(crate) fn swander_in(dungeon: &Dungeon) {
     dungeon.scheduler.start_daemon(Daemon::Rollwand, 0, BEFORE);
 }
 
 /// rollwand:
 /// Called to roll to see if a wandering monster starts up.
-pub unsafe fn rollwand(random: &mut Random) {
+pub fn rollwand(random: &mut Random) {
     rollwand_in(&DUNGEON, random);
 }
 
-pub(crate) unsafe fn rollwand_in(dungeon: &Dungeon, random: &mut Random) {
+pub(crate) fn rollwand_in(dungeon: &Dungeon, random: &mut Random) {
     let between = dungeon.scheduler.advance_between() + 1;
     if between >= 4 {
         if random.roll(1, 6) == 4
@@ -155,11 +155,11 @@ pub(crate) unsafe fn rollwand_in(dungeon: &Dungeon, random: &mut Random) {
 
 /// unconfuse:
 /// Release the poor player from his confusion.
-pub unsafe fn unconfuse() {
+pub fn unconfuse() {
     unconfuse_in(&DUNGEON, &crate::ui::terminal::UI);
 }
 
-pub(crate) unsafe fn unconfuse_in(dungeon: &Dungeon, ui: &crate::ui::terminal::UiState) {
+pub(crate) fn unconfuse_in(dungeon: &Dungeon, ui: &crate::ui::terminal::UiState) {
     dungeon.player.remove_flag(MonsterFlags::HUH);
     crate::ui::output::msg_str_in(ui, &format!(
         "you feel less {} now",
@@ -169,11 +169,11 @@ pub(crate) unsafe fn unconfuse_in(dungeon: &Dungeon, ui: &crate::ui::terminal::U
 
 /// unsee:
 /// Turn off the ability to see invisible.
-pub unsafe fn unsee() {
+pub fn unsee() {
     unsee_in(&DUNGEON, &crate::ui::terminal::UI);
 }
 
-pub(crate) unsafe fn unsee_in(dungeon: &Dungeon, ui: &crate::ui::terminal::UiState) {
+pub(crate) fn unsee_in(dungeon: &Dungeon, ui: &crate::ui::terminal::UiState) {
     for id in dungeon.monster_list.ids() {
         if let Some((pos, _disguise, oldch, flags)) = monster_view(dungeon, id) {
             if flags.contains(MonsterFlags::INVIS) && see_monst(id, &DUNGEON) != 0 {
@@ -186,11 +186,11 @@ pub(crate) unsafe fn unsee_in(dungeon: &Dungeon, ui: &crate::ui::terminal::UiSta
 
 /// sight:
 /// He gets his sight back.
-pub unsafe fn sight(random: &mut Random) {
+pub fn sight(random: &mut Random) {
     sight_in(&DUNGEON, &crate::ui::terminal::UI, random);
 }
 
-pub(crate) unsafe fn sight_in(dungeon: &Dungeon, ui: &crate::ui::terminal::UiState, random: &mut Random) {
+pub(crate) fn sight_in(dungeon: &Dungeon, ui: &crate::ui::terminal::UiState, random: &mut Random) {
     if dungeon.player.has_flag(MonsterFlags::BLIND) {
         dungeon.scheduler.extinguish(Daemon::Sight);
         dungeon.player.remove_flag(MonsterFlags::BLIND);
@@ -208,25 +208,25 @@ pub(crate) unsafe fn sight_in(dungeon: &Dungeon, ui: &crate::ui::terminal::UiSta
 
 /// nohaste:
 /// End the hasting.
-pub unsafe fn nohaste() {
+pub fn nohaste() {
     nohaste_in(&DUNGEON, &crate::ui::terminal::UI);
 }
 
-pub(crate) unsafe fn nohaste_in(dungeon: &Dungeon, ui: &crate::ui::terminal::UiState) {
+pub(crate) fn nohaste_in(dungeon: &Dungeon, ui: &crate::ui::terminal::UiState) {
     dungeon.player.remove_flag(MonsterFlags::HASTE);
     crate::ui::output::msg_str_in(ui, "you feel yourself slowing down");
 }
 
 /// stomach:
 /// Digest the hero's food.
-pub unsafe fn stomach(random: &mut Random, no_command: &std::sync::atomic::AtomicI32) {
+pub fn stomach(random: &mut Random, no_command: &std::sync::atomic::AtomicI32) {
     stomach_in(&DUNGEON, &crate::ui::terminal::UI, random, no_command, || {
         death(b's');
         crate::startup::exit_requested()
     });
 }
 
-pub(crate) unsafe fn stomach_in(dungeon: &Dungeon, ui: &crate::ui::terminal::UiState, random: &mut Random, no_command: &std::sync::atomic::AtomicI32, on_starvation: impl FnOnce() -> bool) {
+pub(crate) fn stomach_in(dungeon: &Dungeon, ui: &crate::ui::terminal::UiState, random: &mut Random, no_command: &std::sync::atomic::AtomicI32, on_starvation: impl FnOnce() -> bool) {
     let orig_hungry = dungeon.player.hungry_state.load(Ordering::Relaxed);
 
     if dungeon.player.food_left.load(Ordering::Relaxed) <= 0 {
@@ -289,11 +289,11 @@ pub(crate) unsafe fn stomach_in(dungeon: &Dungeon, ui: &crate::ui::terminal::UiS
 
 /// come_down:
 /// Take the hero down off her acid trip.
-pub unsafe fn come_down() {
+pub fn come_down() {
     come_down_in(&DUNGEON, &crate::ui::terminal::UI);
 }
 
-pub(crate) unsafe fn come_down_in(dungeon: &Dungeon, ui: &crate::ui::terminal::UiState) {
+pub(crate) fn come_down_in(dungeon: &Dungeon, ui: &crate::ui::terminal::UiState) {
     if !dungeon.player.has_flag(MonsterFlags::HALU) {
         return;
     }
@@ -336,11 +336,11 @@ pub(crate) unsafe fn come_down_in(dungeon: &Dungeon, ui: &crate::ui::terminal::U
 
 /// visuals:
 /// Change the displayed characters for the hallucinating player.
-pub unsafe fn visuals(random: &mut Random, jump: &std::sync::atomic::AtomicU8) {
+pub fn visuals(random: &mut Random, jump: &std::sync::atomic::AtomicU8) {
     visuals_in(&DUNGEON, &crate::ui::terminal::UI, random, jump);
 }
 
-pub(crate) unsafe fn visuals_in(dungeon: &Dungeon, ui: &crate::ui::terminal::UiState, random: &mut Random, jump: &std::sync::atomic::AtomicU8) {
+pub(crate) fn visuals_in(dungeon: &Dungeon, ui: &crate::ui::terminal::UiState, random: &mut Random, jump: &std::sync::atomic::AtomicU8) {
     if dungeon.command_state.after.load(Ordering::Relaxed) == 0 || (dungeon.command_state.running.load(Ordering::Relaxed) != 0 && jump.load(Ordering::Relaxed) != 0) {
         return;
     }
@@ -385,11 +385,11 @@ pub(crate) unsafe fn visuals_in(dungeon: &Dungeon, ui: &crate::ui::terminal::UiS
 
 /// land:
 /// Land from a levitation potion.
-pub unsafe fn land() {
+pub fn land() {
     land_in(&DUNGEON, &crate::ui::terminal::UI);
 }
 
-pub(crate) unsafe fn land_in(dungeon: &Dungeon, ui: &crate::ui::terminal::UiState) {
+pub(crate) fn land_in(dungeon: &Dungeon, ui: &crate::ui::terminal::UiState) {
     dungeon.player.remove_flag(MonsterFlags::LEVIT);
     crate::ui::output::msg_str_in(ui, choose_str_in(dungeon,
         "bummer!  You've hit the ground",
@@ -410,7 +410,7 @@ mod action_disable_tests {
         let original_flags = DUNGEON.player.flags();
         let original_count = DUNGEON.command_state.count.load(Ordering::Relaxed);
         let original_disabled = DUNGEON.command_state.no_command.load(Ordering::Relaxed);
-        unsafe {
+        {
             let original_running = DUNGEON.command_state.running.load(Ordering::Relaxed);
             let original_to_death = DUNGEON.command_state.to_death.load(Ordering::Relaxed);
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

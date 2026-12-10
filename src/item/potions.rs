@@ -137,7 +137,7 @@ fn moat(y: i32, x: i32, dungeon: &Dungeon) -> Option<MonsterId> {
 
 /// Shared implementation for potion effects that need the normal fuse/flag
 /// setup and knowledge tracking used by the C version.
-unsafe fn do_pot_impl(
+fn do_pot_impl(
     potion: PotionType,
     knowit: bool,
     random: &mut Random,
@@ -223,13 +223,10 @@ unsafe fn do_pot_impl(
 /// quaff:
 /// Quaff a potion from the pack.
 ///
-/// # Safety
-/// `pot_info` and `after` must remain valid throughout the call,
-/// without conflicting live references. The metadata slice must contain every
-/// potion kind and `e_levels` all 21 experience entries. Raw pointers keep
-/// borrows short across helpers that can reenter game state (including `call_it`).
+/// The metadata slice must contain every potion kind and `e_levels` all 21
+/// experience entries. The potion table lock does not span naming prompts.
 /// `max_stats` is shared through a lock; no guard is held across gameplay helpers.
-pub(crate) unsafe fn quaff(
+pub(crate) fn quaff(
     random: &mut Random,
     dungeon: &Dungeon,
     ui: &UiState,
@@ -503,7 +500,7 @@ pub fn is_magic_id(id: ThingId, dungeon: &Dungeon) -> bool {
 
 /// invis_on:
 /// Turn on the ability to see invisible.
-pub unsafe fn invis_on(dungeon: &Dungeon) {
+pub fn invis_on(dungeon: &Dungeon) {
     dungeon.player.add_flag(MonsterFlags::CANSEE);
     for id in dungeon.monster_list.ids() {
         if thing_has(id, MonsterFlags::INVIS, dungeon)
@@ -525,7 +522,7 @@ pub unsafe fn invis_on(dungeon: &Dungeon) {
 
 /// turn_see:
 /// Put on or off seeing monsters on this level.
-pub unsafe fn turn_see(turn_off: u8, random: &mut Random, dungeon: &Dungeon) -> u8 {
+pub fn turn_see(turn_off: u8, random: &mut Random, dungeon: &Dungeon) -> u8 {
     let mut add_new = 0;
 
     for id in dungeon.monster_list.ids() {
@@ -576,7 +573,7 @@ pub unsafe fn turn_see(turn_off: u8, random: &mut Random, dungeon: &Dungeon) -> 
 
 /// seen_stairs:
 /// Return true if the player has seen the stairs.
-pub unsafe fn seen_stairs(dungeon: &Dungeon) -> u8 {
+pub fn seen_stairs(dungeon: &Dungeon) -> u8 {
     let stairs = dungeon.stairs();
 
     if crate::draw::screen_glyph_at(stairs) as i32 == STAIRS {
@@ -607,7 +604,7 @@ pub unsafe fn seen_stairs(dungeon: &Dungeon) -> u8 {
 /// raise_level:
 /// The player just magically went up a level.
 /// `e_levels` must contain all 21 experience entries, including the terminator.
-pub unsafe fn raise_level(random: &mut Random, dungeon: &Dungeon, e_levels: &[i32]) {
+pub fn raise_level(random: &mut Random, dungeon: &Dungeon, e_levels: &[i32]) {
     let e_levels: [i32; 21] = std::array::from_fn(|i| e_levels[i]);
     let level = dungeon.player.level();
     dungeon.player.with_stats_mut(|stats| stats.experience = e_levels[level as usize - 1] + 1);
@@ -616,7 +613,7 @@ pub unsafe fn raise_level(random: &mut Random, dungeon: &Dungeon, e_levels: &[i3
 
 /// do_pot:
 /// Do a potion with the standard fuse/flag setup.
-unsafe fn do_pot(
+fn do_pot(
     type_id: i32,
     knowit: bool,
     random: &mut Random,

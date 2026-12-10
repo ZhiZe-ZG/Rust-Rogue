@@ -38,7 +38,7 @@ Functions in [src/item/mod.rs](src/item/mod.rs) and [src/entity/mod.rs](src/enti
 - Dungeon, player, monster, and object storage is supplied through `&Dungeon` or `&ThingArena` parameters.
 - Random draws use a supplied `&mut Random`, with the generator borrowed by their callers.
 - Flags and counters such as `has_hit`, `running`, `count`, `inpack`, and `group`, and tables such as `monsters` and the item metadata arrays, are explicit parameters. UI-dependent item operations also receive their UI owner.
-- Values and shared references are used where appropriate. Reentrant mutable state is passed through individual raw pointers so an exclusive reference is not held across combat, input, or daemon callbacks. Callers must keep that storage valid and avoid conflicting borrows; immutable metadata snapshots are used where callbacks could otherwise mutate a borrowed table.
+- Reentrant gameplay uses shared state and read-only metadata references. Callers copy metadata out of locks before invoking combat, input, or daemon callbacks.
 - Message cursor and escape-flag dependencies are separate shared atomic references, supplied from `UiState`; no UI lock or exclusive borrow is retained across prompts.
 - Inventory description flags are passed by value as booleans: ordinary output includes equipment annotations, while current-equipment output explicitly suppresses them. Inventory listing returns its entry count, and item selection returns an `ItemSelection` distinguishing selection, cancellation, empty choices, and exhausted repetition; there is no shared `n_objs` scratch counter.
 - Movement returns an optional pickup tile code instead of writing `take`. Direction input receives command history explicitly and returns a `DirectionChoice`, keeping the requested direction separate from a confusion-adjusted vector. Monster projectile vectors are local rather than shared `delta` storage.
@@ -202,4 +202,4 @@ The `playing`, `home`, `file_name`, and `release` fields remain live saved value
 
 Score recording is no longer suppressed by wizard-mode use. The former score-suppression field is omitted from new snapshots; its presence in older saves is ignored during deserialization.
 
-Parts of the engine still use `unsafe`, mutable statics, platform-level raw pointers, and legacy-shaped helpers. Actor and item references use handles or explicit reference variants rather than raw `Thing` pointers. These remaining legacy interfaces are implementation details of the port, not a requirement to link against the original C sources or a promise of C save-file compatibility.
+Actor and item references use arena handles or explicit reference variants. The remaining `unsafe` blocks wrap OS calls for signal dispositions, user identity, and privilege changes. The engine still has gameplay paths coupled to the default terminal session.

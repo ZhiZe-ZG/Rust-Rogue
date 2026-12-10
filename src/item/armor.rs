@@ -17,11 +17,8 @@ use crate::rnd::Random;
 use crate::ui::output::{addmsg_str, endmsg, msg_str};
 
 /// Equips selected armor if valid and no armor is already worn.
-///
-/// # Safety
-/// `after` must remain writable for the call; no exclusive reference to its
-/// storage may be held across callbacks that can access the same flag.
-pub unsafe fn wear(
+
+pub fn wear(
     random: &mut Random,
     dungeon: &Dungeon,
     terse: u8,
@@ -77,11 +74,8 @@ pub unsafe fn wear(
 
 /// Removes currently worn armor after curse/drop checks.
 ///
-/// # Safety
-/// `after` must remain writable for the call without an overlapping exclusive
-/// reference across reentrant item/UI calls.
 /// `max_stats` uses a shared lock, with no guard held across gameplay helpers.
-pub unsafe fn take_off(
+pub fn take_off(
     random: &mut Random,
     dungeon: &Dungeon,
     terse: u8,
@@ -124,7 +118,7 @@ pub unsafe fn take_off(
 }
 
 /// Advances daemon and fuse queues as a deliberate no-op turn.
-pub unsafe fn waste_time(random: &mut Random) {
+pub fn waste_time(random: &mut Random) {
     do_daemons(spread(1, random), random);
     do_fuses(spread(1, random), random);
     do_daemons(spread(2, random), random);
@@ -132,7 +126,7 @@ pub unsafe fn waste_time(random: &mut Random) {
 }
 
 /// Rust the given armor if it is a legal kind to rust.
-pub unsafe fn rust_armor_id(arm: Option<ThingId>, dungeon: &Dungeon, to_death: u8, terse: u8) {
+pub fn rust_armor_id(arm: Option<ThingId>, dungeon: &Dungeon, to_death: u8, terse: u8) {
     let Some(id) = arm else {
         return;
     };
