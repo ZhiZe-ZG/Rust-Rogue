@@ -66,6 +66,10 @@ impl Dungeon {
 
     /// Build and populate a fresh dungeon level at the current depth.
     pub unsafe fn new_level(&self) {
+        self.new_level_with_random(&mut self.random.lock().unwrap());
+    }
+
+    pub(crate) unsafe fn new_level_with_random(&self, random: &mut Random) {
         self.reset_level();
         self.clear_previous_level_items();
 
@@ -74,12 +78,11 @@ impl Dungeon {
         let rooms = std::array::from_fn(|_| Room::new(IVec2::ZERO, IVec2::ZERO));
         let room_size = IVec2::new(GameConfig::SCREEN_COLS / 3, GameConfig::SCREEN_LINES / 3);
         self.with_level_mut(|current| {
-            let mut random = self.random.lock().unwrap();
-            let _ = current.rebuild_rooms_and_passages(rooms, room_size, &mut random);
+            let _ = current.rebuild_rooms_and_passages(rooms, room_size, random);
         });
 
         self.bump_no_food();
-        self.populate_level(&mut self.random.lock().unwrap());
+        self.populate_level(random);
     }
 }
 

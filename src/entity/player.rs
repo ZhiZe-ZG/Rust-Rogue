@@ -11,7 +11,7 @@
 use crate::config::GameConfig;
 use std::sync::atomic::{AtomicU8, Ordering};
 use crate::draw::{
-    enter_room as draw_enter_room, leave_room as draw_leave_room, turnref as draw_turnref,
+    enter_room_in, leave_room_in, turnref_in,
 };
 use crate::entity::chase::{diag_ok, roomin};
 use crate::entity::fight::{fight, swing};
@@ -30,7 +30,6 @@ use crate::rip::death;
 use crate::rnd::Random;
 use crate::tile::{TrapHit, TrapType};
 use crate::ui::output::msg_str;
-use crate::wizard::teleport;
 use glam::IVec2;
 use serde::{Deserialize, Serialize};
 use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, Not};
@@ -660,11 +659,11 @@ pub unsafe fn turn_ok(y: i32, x: i32, dungeon: &Dungeon) -> u8 {
 }
 
 #[inline]
-unsafe fn move_stuff(next_pos: &mut IVec2, fl: u8, dungeon: &Dungeon, random: &mut Random, history: &crate::dungeon::LampHistory) {
+unsafe fn move_stuff(next_pos: &mut IVec2, fl: u8, dungeon: &Dungeon, ui: &crate::ui::terminal::UiState, random: &mut Random, history: &crate::dungeon::LampHistory) {
     let hero = dungeon.player.pos();
     move_stuff_with_callbacks(*next_pos, fl, dungeon, history,
-        || crate::draw::write_cell_glyph(hero, floor_at(dungeon) as char),
-        |position| draw_leave_room(position, random));
+        || ui.write_glyph_at(hero, floor_at(dungeon) as char),
+        |position| leave_room_in(dungeon, ui, position, random));
 }
 
 fn move_stuff_with_callbacks(next_pos: IVec2, fl: u8, dungeon: &Dungeon,
@@ -711,6 +710,33 @@ pub unsafe fn be_trapped(
     runch: &crate::command_dispatch::CommandValue<crate::direction::Direction>,
     history: &crate::dungeon::LampHistory,
 ) -> TrapType {
+    be_trapped_in(pos, dungeon, &crate::ui::terminal::UI,
+        random, running, count, no_move, no_command, group, has_hit, weap_info, to_death,
+        terse, max_stats, see_floor, jump, firstmove, door_stop, runch, history)
+}
+
+unsafe fn be_trapped_in(
+    pos: IVec2,
+    dungeon: &Dungeon,
+    ui: &crate::ui::terminal::UiState,
+    random: &mut Random,
+    running: &std::sync::atomic::AtomicU8,
+    count: &std::sync::atomic::AtomicI32,
+    no_move: &std::sync::atomic::AtomicI32,
+    no_command: &std::sync::atomic::AtomicI32,
+    group: &std::sync::atomic::AtomicI32,
+    has_hit: &std::sync::atomic::AtomicU8,
+    weap_info: *const [ObjInfo; 10],
+    to_death: &std::sync::atomic::AtomicU8,
+    terse: *const u8,
+    max_stats: &std::sync::RwLock<Stats>,
+    see_floor: &AtomicU8,
+    jump: &AtomicU8,
+    firstmove: &AtomicU8,
+    door_stop: &AtomicU8,
+    runch: &crate::command_dispatch::CommandValue<crate::direction::Direction>,
+    history: &crate::dungeon::LampHistory,
+) -> TrapType {
     let trap =
         dungeon.with_level(|current| current.trap_at(pos.y as usize, pos.x as usize));
 
@@ -729,7 +755,7 @@ pub unsafe fn be_trapped(
     match trap {
         TrapType::Door => {
             dungeon.set_current_depth(dungeon.current_depth() + 1);
-            dungeon.new_level();
+            dungeon.new_level_with_random(random);
         }
         TrapType::Bear => {
             crate::command_dispatch::add_disabled_turns(no_move, spread(3, random));
@@ -778,7 +804,7 @@ pub unsafe fn be_trapped(
             }
         }
         TrapType::Teleport => {
-            teleport(random, see_floor, jump, firstmove, door_stop, runch, history, no_move);
+            crate::wizard::teleport_in(dungeon, ui, random, see_floor, jump, firstmove, door_stop, runch, history, no_move);
         }
         TrapType::Dart => {
             let stats = dungeon.player.stats();
@@ -803,7 +829,7 @@ pub unsafe fn be_trapped(
         TrapType::Rust => {
             let message = trap.msg(hit, random);
             if let Some(msg) = message {
-                msg_str(&msg);
+                crate::ui::output::msg_str_in(ui, &msg);
             }
             rust_armor_id(
                 dungeon.player.equipment().armor_id(),
@@ -819,11 +845,15 @@ pub unsafe fn be_trapped(
     if trap != TrapType::Rust {
         let message = trap.msg(hit, random);
         if let Some(msg) = message {
-            msg_str(&msg);
+            crate::ui::output::msg_str_in(ui, &msg);
         }
     }
 
     if hit == TrapHit::Kill {
+        if !std::ptr::eq(dungeon, &crate::dungeon::DUNGEON) {
+            dungeon.set_playing(false);
+            return trap;
+        }
         death(if trap == TrapType::Arrow {
             b'a' as u8
         } else {
@@ -834,17 +864,19 @@ pub unsafe fn be_trapped(
         }
     }
 
-    flush_type();
+    if std::ptr::eq(ui, &crate::ui::terminal::UI) {
+        flush_type();
+    }
     trap
 }
 
 #[inline]
 unsafe fn try_passgo_turn(
-    dy: &mut i32, dx: &mut i32, dungeon: &Dungeon,
+    dy: &mut i32, dx: &mut i32, dungeon: &Dungeon, ui: &crate::ui::terminal::UiState,
     passgo: &std::sync::atomic::AtomicU8, running: &std::sync::atomic::AtomicU8, runch: &crate::command_dispatch::CommandValue<crate::direction::Direction>,
     jump: &AtomicU8,
 ) -> bool {
-    try_passgo_turn_with_redraw(dy, dx, dungeon, passgo, running, runch, || draw_turnref(jump))
+    try_passgo_turn_with_redraw(dy, dx, dungeon, passgo, running, runch, || turnref_in(dungeon, ui, jump))
 }
 
 /// Release direction access before redrawing; callbacks may change run state.
@@ -954,6 +986,42 @@ pub unsafe fn do_move(
     see_floor: &AtomicU8,
     door_stop: &AtomicU8,
 ) -> Option<u8> {
+    do_move_in(dy, dx, dungeon, &crate::ui::terminal::UI,
+        random, firstmove, no_move, after, running, to_death, passgo, runch, oldpos, count,
+        no_command, group, has_hit, weap_info, terse, max_stats, quiet, kamikaze, vf_hit, fight_flush, monsters, e_levels, jump, see_floor, door_stop)
+}
+
+pub(crate) unsafe fn do_move_in(
+    dy: i32,
+    dx: i32,
+    dungeon: &Dungeon,
+    ui: &crate::ui::terminal::UiState,
+    random: &mut Random,
+    firstmove: &std::sync::atomic::AtomicU8,
+    no_move: &std::sync::atomic::AtomicI32,
+    after: &std::sync::atomic::AtomicU8,
+    running: &std::sync::atomic::AtomicU8,
+    to_death: &std::sync::atomic::AtomicU8,
+    passgo: &std::sync::atomic::AtomicU8,
+    runch: &crate::command_dispatch::CommandValue<crate::direction::Direction>,
+    oldpos: &crate::dungeon::LampHistory,
+    count: &std::sync::atomic::AtomicI32,
+    no_command: &std::sync::atomic::AtomicI32,
+    group: &std::sync::atomic::AtomicI32,
+    has_hit: &std::sync::atomic::AtomicU8,
+    weap_info: *const [ObjInfo; 10],
+    terse: *const u8,
+    max_stats: &std::sync::RwLock<Stats>,
+    quiet: &std::sync::atomic::AtomicI32,
+    kamikaze: &std::sync::atomic::AtomicU8,
+    vf_hit: &std::sync::atomic::AtomicI32,
+    fight_flush: &std::sync::atomic::AtomicU8,
+    monsters: &std::sync::RwLock<[MonsterInfo; 26]>,
+    e_levels: *const [i32; 21],
+    jump: &AtomicU8,
+    see_floor: &AtomicU8,
+    door_stop: &AtomicU8,
+) -> Option<u8> {
     let mut pickup = None;
     let mut next_pos = IVec2 { x: 0, y: 0 };
     let mut current_dy = dy;
@@ -965,7 +1033,7 @@ pub unsafe fn do_move(
     firstmove.store(0, Ordering::Relaxed);
     if no_move.load(Ordering::Relaxed) != 0 {
         no_move.store(no_move.load(Ordering::Relaxed) - 1, Ordering::Relaxed);
-        msg_str("you are still stuck in the bear trap");
+        crate::ui::output::msg_str_in(ui, "you are still stuck in the bear trap");
         return None;
     }
 
@@ -989,7 +1057,7 @@ pub unsafe fn do_move(
             || next_pos.y <= 0
             || next_pos.y >= GameConfig::SCREEN_LINES - 1
         {
-            if try_passgo_turn(&mut current_dy, &mut current_dx, dungeon, passgo, running, runch, jump) {
+            if try_passgo_turn(&mut current_dy, &mut current_dx, dungeon, ui, passgo, running, runch, jump) {
                 next_pos.y = hero.y + current_dy;
                 next_pos.x = hero.x + current_dx;
                 continue;
@@ -1022,7 +1090,7 @@ pub unsafe fn do_move(
             ch = TRAP;
         }
     } else if player_has(MonsterFlags::HELD, dungeon) && ch != b'F' as u8 {
-        msg_str("you are being held");
+        crate::ui::output::msg_str_in(ui, "you are being held");
         return None;
     }
     match ch {
@@ -1033,30 +1101,30 @@ pub unsafe fn do_move(
         DOOR => {
             running.store(false as u8, Ordering::Relaxed);
             if (flat_at(hero.y, hero.x, dungeon) as u8 & F_PASS as u8) != 0 {
-                draw_enter_room(next_pos, random);
+                enter_room_in(dungeon, ui, next_pos, random);
             }
-            move_stuff(&mut next_pos, fl, dungeon, random, oldpos);
+            move_stuff(&mut next_pos, fl, dungeon, ui, random, oldpos);
         }
         TRAP => {
-            let trap = be_trapped(next_pos, dungeon, random, running, count, no_move,
+            let trap = be_trapped_in(next_pos, dungeon, ui, random, running, count, no_move,
                 no_command, group, has_hit, weap_info, to_death, terse, max_stats,
                 see_floor, jump, firstmove, door_stop, runch, oldpos);
             if trap == TrapType::Door || trap == TrapType::Teleport {
                 return None;
             }
-            move_stuff(&mut next_pos, fl, dungeon, random, oldpos);
+            move_stuff(&mut next_pos, fl, dungeon, ui, random, oldpos);
         }
         PASSAGE => {
             dungeon.player.set_room(roomin(hero, dungeon));
-            move_stuff(&mut next_pos, fl, dungeon, random, oldpos);
+            move_stuff(&mut next_pos, fl, dungeon, ui, random, oldpos);
         }
         FLOOR => {
             if (fl as u8 & F_REAL as u8) == 0 {
-                be_trapped(dungeon.player.pos(), dungeon, random, running, count, no_move,
+                be_trapped_in(dungeon.player.pos(), dungeon, ui, random, running, count, no_move,
                     no_command, group, has_hit, weap_info, to_death, terse, max_stats,
                     see_floor, jump, firstmove, door_stop, runch, oldpos);
             }
-            move_stuff(&mut next_pos, fl, dungeon, random, oldpos);
+            move_stuff(&mut next_pos, fl, dungeon, ui, random, oldpos);
         }
         STAIRS => {
             dungeon.set_seen_stairs(true);
@@ -1067,7 +1135,7 @@ pub unsafe fn do_move(
                     monsters, weap_info, e_levels);
             } else {
                 pickup = Some(ch);
-                move_stuff(&mut next_pos, fl, dungeon, random, oldpos);
+                move_stuff(&mut next_pos, fl, dungeon, ui, random, oldpos);
             }
         }
         _ => {
@@ -1080,7 +1148,7 @@ pub unsafe fn do_move(
                 if ch != STAIRS {
                     pickup = Some(ch);
                 }
-                move_stuff(&mut next_pos, fl, dungeon, random, oldpos);
+                move_stuff(&mut next_pos, fl, dungeon, ui, random, oldpos);
             }
         }
     }

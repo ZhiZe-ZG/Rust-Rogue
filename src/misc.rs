@@ -80,15 +80,15 @@ pub unsafe fn show_floor(see_floor: bool) -> bool {
 
 /// The floor object at `(y, x)`, as an arena handle.
 pub fn find_obj_id(y: i32, x: i32) -> Option<crate::item::arena::ThingId> {
-    for id in crate::game::item_ids() {
-        let hit =
-            crate::item::arena::with_object(&DUNGEON.objects, id, |data| data.o_pos.y == y && data.o_pos.x == x)
-                .unwrap_or(false);
-        if hit {
-            return Some(id);
-        }
-    }
-    None
+    find_obj_id_in(&DUNGEON, y, x)
+}
+
+pub(crate) fn find_obj_id_in(dungeon: &crate::dungeon::Dungeon, y: i32, x: i32) -> Option<crate::item::arena::ThingId> {
+    let items = dungeon.with_level(|level| level.items.clone());
+    items.into_iter().find(|&id| {
+        dungeon.objects.with_object(id, |data| data.o_pos.y == y && data.o_pos.x == x)
+            .unwrap_or(false)
+    })
 }
 
 pub unsafe fn eat() {

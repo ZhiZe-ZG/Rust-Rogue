@@ -2,7 +2,7 @@
 
 use std::sync::atomic::Ordering;
 
-use crate::ui::terminal::UI;
+use crate::ui::terminal::{UiState, UI};
 #[cfg(not(test))]
 use crate::{
     config::GameConfig,
@@ -44,13 +44,21 @@ fn split_message_at(text: &str, limit: usize) -> usize {
 /// Request that pending standard-screen changes be rendered at the next UI
 /// daemon boundary, or before input blocks.
 pub(crate) fn refresh() {
-    UI.render_pending.store(true, Ordering::Release);
+    refresh_in(&UI);
+}
+
+pub(crate) fn refresh_in(ui: &super::terminal::UiState) {
+    ui.render_pending.store(true, Ordering::Release);
 }
 
 /// Render a pending frame, returning whether a frame was flushed.
 pub(crate) fn render_pending() -> bool {
-    if UI.render_pending.swap(false, Ordering::AcqRel) {
-        UI.render();
+    render_pending_in(&UI)
+}
+
+pub(crate) fn render_pending_in(ui: &super::terminal::UiState) -> bool {
+    if ui.render_pending.swap(false, Ordering::AcqRel) {
+        ui.render();
         true
     } else {
         false
@@ -80,94 +88,106 @@ pub(crate) fn format_key(key: u8) -> String {
     }
 }
 
+pub(crate) fn msg_str(text: &str) -> MessageResult {
+    msg_str_in(&UI, text)
+}
+
+pub(crate) fn addmsg_str(text: &str) {
+    addmsg_str_in(&UI, text);
+}
+
+pub(crate) fn endmsg() -> MessageResult {
+    endmsg_in(&UI)
+}
+
 #[cfg(not(test))]
-fn append_message(text: &str) {
+fn append_message(ui: &UiState, text: &str) {
     let mut remaining = text;
     while !remaining.is_empty() {
         let available = {
-            let state = UI.message.lock().unwrap_or_else(|lock| lock.into_inner());
+            let state = ui.message.lock().unwrap_or_else(|lock| lock.into_inner());
             MAXMSG.saturating_sub(state.pending.len())
         };
 
         if available == 0 {
-            endmsg();
+            endmsg_in(ui);
             continue;
         }
 
         let split = split_message_at(remaining, available);
         let (chunk, rest) = remaining.split_at(split);
         {
-            let mut state = UI.message.lock().unwrap_or_else(|lock| lock.into_inner());
+            let mut state = ui.message.lock().unwrap_or_else(|lock| lock.into_inner());
             state.pending.push_str(chunk);
             state.next_position = state.pending.len() as i32;
         }
 
         remaining = rest;
         if !remaining.is_empty() {
-            endmsg();
+            endmsg_in(ui);
         }
     }
 }
 
 #[cfg(not(test))]
-fn display_message(text: &str) -> MessageResult {
+fn display_message(ui: &UiState, text: &str) -> MessageResult {
     if text.is_empty() {
-        UI.move_cursor(IVec2::new(0, 0));
-        UI.clear_to_end_of_line();
-        UI.set_mpos(0);
+        ui.move_cursor(IVec2::new(0, 0));
+        ui.clear_to_end_of_line();
+        ui.set_mpos(0);
         return MessageResult::Displayed;
     }
 
-    append_message(text);
-    endmsg()
+    append_message(ui, text);
+    endmsg_in(ui)
 }
 
 /// Display a Rust-formatted message. Returns the message result (useful for
 /// `--More--` escape detection).
 #[inline]
-pub(crate) fn msg_str(text: &str) -> MessageResult {
+pub(crate) fn msg_str_in(ui: &UiState, text: &str) -> MessageResult {
     #[cfg(not(test))]
     {
-        display_message(text)
+        display_message(ui, text)
     }
     #[cfg(test)]
     {
-        let _ = text;
+        let _ = (ui, text);
         MessageResult::Displayed
     }
 }
 
 /// Append a Rust-formatted message segment.
 #[inline]
-pub(crate) fn addmsg_str(text: &str) {
+pub(crate) fn addmsg_str_in(ui: &UiState, text: &str) {
     #[cfg(not(test))]
     {
-        append_message(text);
+        append_message(ui, text);
     }
     #[cfg(test)]
     {
-        let _ = text;
+        let _ = (ui, text);
     }
 }
 
 /// Flush the pending message and handle pagination.
 #[cfg(not(test))]
-pub(crate) fn endmsg() -> MessageResult {
+pub(crate) fn endmsg_in(ui: &UiState) -> MessageResult {
     let (mut pending, next_position) = {
-        let mut state = UI.message.lock().unwrap_or_else(|lock| lock.into_inner());
+        let mut state = ui.message.lock().unwrap_or_else(|lock| lock.into_inner());
         (std::mem::take(&mut state.pending), state.next_position)
     };
 
-    if UI.save_msg_enabled() {
-        UI.set_huh_string(&pending);
+    if ui.save_msg_enabled() {
+        ui.set_huh_string(&pending);
     }
 
-    let mpos = UI.get_mpos();
-    if mpos != 0 {
-        UI.write_text_at(IVec2::new(mpos, 0), "--More--");
-        refresh();
+    let mpos = ui.get_mpos();
+    if mpos != 0 && std::ptr::eq(ui, &UI) {
+        ui.write_text_at(IVec2::new(mpos, 0), "--More--");
+        refresh_in(ui);
 
-        if !UI.msg_esc_enabled() {
+        if !ui.msg_esc_enabled() {
             wait_for(' ');
         } else {
             loop {
@@ -177,8 +197,8 @@ pub(crate) fn endmsg() -> MessageResult {
                 }
                 if ch == ESCAPE {
                     pending.clear();
-                    UI.set_mpos(0);
-                    let mut state = UI.message.lock().unwrap_or_else(|lock| lock.into_inner());
+                    ui.set_mpos(0);
+                    let mut state = ui.message.lock().unwrap_or_else(|lock| lock.into_inner());
                     state.next_position = 0;
                     return MessageResult::Escaped;
                 }
@@ -186,18 +206,18 @@ pub(crate) fn endmsg() -> MessageResult {
         }
     }
 
-    if !UI.lower_msg_enabled() && pending.len() > 1 {
+    if !ui.lower_msg_enabled() && pending.len() > 1 {
         if let Some(first) = pending.get_mut(0..1) {
             first.make_ascii_uppercase();
         }
     }
 
-    UI.write_text_at(IVec2::new(0, 0), &pending);
-    UI.clear_to_end_of_line();
-    UI.set_mpos(next_position);
-    let mut state = UI.message.lock().unwrap_or_else(|lock| lock.into_inner());
+    ui.write_text_at(IVec2::new(0, 0), &pending);
+    ui.clear_to_end_of_line();
+    ui.set_mpos(next_position);
+    let mut state = ui.message.lock().unwrap_or_else(|lock| lock.into_inner());
     state.next_position = 0;
-    refresh();
+    refresh_in(ui);
     MessageResult::Displayed
 }
 
@@ -208,59 +228,64 @@ const STATE_NAMES: [&str; 4] = ["", "Hungry", "Weak", "Faint"];
 
 #[cfg(not(test))]
 pub(crate) fn status() {
-    let pstats = DUNGEON.player.stats();
-    let level = crate::game::current_depth();
+    status_in(&DUNGEON, &UI);
+}
+
+#[cfg(not(test))]
+pub(crate) fn status_in(dungeon: &crate::dungeon::Dungeon, ui: &super::terminal::UiState) {
+    let pstats = dungeon.player.stats();
+    let level = dungeon.current_depth();
     let max_hp = pstats.max_hit_points;
-    let temp = DUNGEON.player.armor_value().unwrap_or(pstats.armor);
+    let temp = dungeon.player.armor_value().unwrap_or(pstats.armor);
 
-    let hungry_state = DUNGEON.player.hungry_state.load(Ordering::Relaxed);
-    let purse = DUNGEON.player.purse.load(Ordering::Relaxed);
-    let stat_msg = UI.stat_msg_enabled();
+    let hungry_state = dungeon.player.hungry_state.load(Ordering::Relaxed);
+    let purse = dungeon.player.purse.load(Ordering::Relaxed);
+    let stat_msg = ui.stat_msg_enabled();
 
-    if UI.status_hp.load(Ordering::Relaxed) == pstats.hit_points
-        && UI.status_experience.load(Ordering::Relaxed) == pstats.experience
-        && UI.status_purse.load(Ordering::Relaxed) == purse
-        && UI.status_armor.load(Ordering::Relaxed) == temp
-        && UI.status_strength.load(Ordering::Relaxed) == pstats.strength
-        && UI.status_level.load(Ordering::Relaxed) == level
-        && UI.status_hungry.load(Ordering::Relaxed) == hungry_state
+    if ui.status_hp.load(Ordering::Relaxed) == pstats.hit_points
+        && ui.status_experience.load(Ordering::Relaxed) == pstats.experience
+        && ui.status_purse.load(Ordering::Relaxed) == purse
+        && ui.status_armor.load(Ordering::Relaxed) == temp
+        && ui.status_strength.load(Ordering::Relaxed) == pstats.strength
+        && ui.status_level.load(Ordering::Relaxed) == level
+        && ui.status_hungry.load(Ordering::Relaxed) == hungry_state
         && !stat_msg
     {
         return;
     }
 
-    UI.status_armor.store(temp, Ordering::Relaxed);
-    let old_cursor = UI.cursor_pos();
-    if UI.status_hp.load(Ordering::Relaxed) != max_hp {
+    ui.status_armor.store(temp, Ordering::Relaxed);
+    let old_cursor = ui.cursor_pos();
+    if ui.status_hp.load(Ordering::Relaxed) != max_hp {
         let mut temp_hp = max_hp;
-        UI.status_hp.store(max_hp, Ordering::Relaxed);
+        ui.status_hp.store(max_hp, Ordering::Relaxed);
         let mut hpwidth = 0;
         while temp_hp != 0 {
             hpwidth += 1;
             temp_hp /= 10;
         }
-        UI.hp_width.store(hpwidth, Ordering::Relaxed);
+        ui.hp_width.store(hpwidth, Ordering::Relaxed);
     }
 
-    UI.status_level.store(level, Ordering::Relaxed);
-    UI.status_purse.store(purse, Ordering::Relaxed);
-    UI.status_hp.store(pstats.hit_points, Ordering::Relaxed);
-    UI.status_strength.store(pstats.strength, Ordering::Relaxed);
-    UI.status_experience
+    ui.status_level.store(level, Ordering::Relaxed);
+    ui.status_purse.store(purse, Ordering::Relaxed);
+    ui.status_hp.store(pstats.hit_points, Ordering::Relaxed);
+    ui.status_strength.store(pstats.strength, Ordering::Relaxed);
+    ui.status_experience
         .store(pstats.experience, Ordering::Relaxed);
-    UI.status_hungry.store(hungry_state, Ordering::Relaxed);
+    ui.status_hungry.store(hungry_state, Ordering::Relaxed);
 
-    let hpwidth = UI.hp_width.load(Ordering::Relaxed);
-    let s_arm = UI.status_armor.load(Ordering::Relaxed);
-    let max_stats = DUNGEON.player.max_stats();
+    let hpwidth = ui.hp_width.load(Ordering::Relaxed);
+    let s_arm = ui.status_armor.load(Ordering::Relaxed);
+    let max_stats = dungeon.player.max_stats();
     let state_name = STATE_NAMES
         .get(hungry_state.max(0) as usize)
         .copied()
         .unwrap_or("");
 
     if stat_msg {
-        UI.move_cursor(IVec2::new(0, 0));
-        msg_str(&format!(
+        ui.move_cursor(IVec2::new(0, 0));
+        msg_str_in(ui, &format!(
             "Level: {}  Gold: {:<5}  Hp: {:>w$}({:>w$})  Str: {:>2}({})  Arm: {:<2}  Exp: {}/{}  {}",
             level,
             purse,
@@ -275,7 +300,7 @@ pub(crate) fn status() {
             w = hpwidth as usize,
         ));
     } else {
-        UI.move_cursor(IVec2::new(0, STATLINE));
+        ui.move_cursor(IVec2::new(0, STATLINE));
         let line = format!(
             "Level: {}  Gold: {:<5}  Hp: {:>w$}({:>w$})  Str: {:>2}({})  Arm: {:<2}  Exp: {}/{}  {}",
             level,
@@ -290,11 +315,11 @@ pub(crate) fn status() {
             state_name,
             w = hpwidth as usize,
         );
-        UI.write_text(&line);
+        ui.write_text(&line);
     }
 
-    UI.clear_to_end_of_line();
-    UI.move_cursor(old_cursor);
+    ui.clear_to_end_of_line();
+    ui.move_cursor(old_cursor);
 }
 
 #[cfg(not(test))]
@@ -308,12 +333,15 @@ pub(crate) fn show_win(message: &str) {
 }
 
 #[cfg(test)]
-pub(crate) fn endmsg() -> MessageResult {
+pub(crate) fn endmsg_in(_ui: &UiState) -> MessageResult {
     MessageResult::Displayed
 }
 
 #[cfg(test)]
 pub(crate) fn status() {}
+
+#[cfg(test)]
+pub(crate) fn status_in(_dungeon: &crate::dungeon::Dungeon, _ui: &super::terminal::UiState) {}
 
 #[cfg(test)]
 pub(crate) fn show_win(_message: &str) {}

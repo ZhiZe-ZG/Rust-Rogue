@@ -5,7 +5,7 @@ use crate::rnd::Random;
 use std::sync::atomic::Ordering;
 
 use crate::config::GameConfig;
-use crate::draw::{self, enter_room, leave_room, look};
+use crate::draw;
 use crate::entity::chase::roomin;
 use crate::entity::player::{MonsterFlags, ObjectFlags, Thing};
 use crate::game::globals::{ObjInfo};
@@ -300,33 +300,40 @@ pub unsafe fn create_obj() {
 }
 
 pub unsafe fn teleport(random: &mut Random, see_floor: &std::sync::atomic::AtomicU8, jump: &std::sync::atomic::AtomicU8, firstmove: &std::sync::atomic::AtomicU8, door_stop: &std::sync::atomic::AtomicU8, runch: &crate::command_dispatch::CommandValue<crate::direction::Direction>, history: &crate::dungeon::LampHistory, no_move: &std::sync::atomic::AtomicI32) {
-    let mut c = DUNGEON.find_floor(None, 0, true, random).unwrap_or(IVec2::ZERO);
-    let mut hero = hero();
+    teleport_in(&DUNGEON, &crate::ui::terminal::UI, random, see_floor, jump, firstmove,
+        door_stop, runch, history, no_move);
+}
 
-    crate::draw::write_cell_glyph(hero, floor_at(&DUNGEON) as char);
-    if roomin(c, &DUNGEON) != proom() {
-        leave_room(hero, random);
+pub(crate) unsafe fn teleport_in(dungeon: &crate::dungeon::Dungeon, ui: &crate::ui::terminal::UiState, random: &mut Random, see_floor: &std::sync::atomic::AtomicU8, jump: &std::sync::atomic::AtomicU8, firstmove: &std::sync::atomic::AtomicU8, door_stop: &std::sync::atomic::AtomicU8, runch: &crate::command_dispatch::CommandValue<crate::direction::Direction>, history: &crate::dungeon::LampHistory, no_move: &std::sync::atomic::AtomicI32) {
+    let mut c = dungeon.find_floor(None, 0, true, random).unwrap_or(IVec2::ZERO);
+    let mut hero = dungeon.player.pos();
+
+    ui.write_glyph_at(hero, floor_at(dungeon) as char);
+    if roomin(c, dungeon) != dungeon.player.room() {
+        crate::draw::leave_room_in(dungeon, ui, hero, random);
         hero = c;
-        enter_room(hero, random);
+        crate::draw::enter_room_in(dungeon, ui, hero, random);
     } else {
         hero = c;
-        look(true as u8, random, see_floor, jump, firstmove, door_stop, runch, history);
+        crate::draw::look_in(dungeon, ui, true as u8, random, see_floor, jump, firstmove, door_stop, runch, history);
     }
-    DUNGEON.player.set_pos(hero);
-    crate::draw::write_cell_glyph(hero, '@');
+    dungeon.player.set_pos(hero);
+    ui.write_glyph_at(hero, '@');
 
-    if DUNGEON.player.has_flag(MonsterFlags::HELD) {
-        DUNGEON.player.remove_flag(MonsterFlags::HELD);
-        DUNGEON.command_state.vf_hit.store(0, Ordering::Relaxed);
+    if dungeon.player.has_flag(MonsterFlags::HELD) {
+        dungeon.player.remove_flag(MonsterFlags::HELD);
+        dungeon.command_state.vf_hit.store(0, Ordering::Relaxed);
         let dmg = b"000x0\0";
-        let mut table = DUNGEON.monster_info.write().unwrap();
+        let mut table = dungeon.monster_info.write().unwrap();
         let damage = &mut table[(b'F' - b'A') as usize].m_stats.damage;
         damage[..dmg.len()].copy_from_slice(dmg);
     }
     no_move.store(0, Ordering::Relaxed);
-    DUNGEON.command_state.count.store(0, Ordering::Relaxed);
-    DUNGEON.command_state.running.store(false as u8, Ordering::Relaxed);
-    flush_type();
+    dungeon.command_state.count.store(0, Ordering::Relaxed);
+    dungeon.command_state.running.store(false as u8, Ordering::Relaxed);
+    if std::ptr::eq(ui, &crate::ui::terminal::UI) {
+        flush_type();
+    }
 }
 
 pub unsafe fn show_map() {

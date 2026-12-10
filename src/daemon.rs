@@ -16,8 +16,10 @@
 //! dropped the argument, which was undefined behaviour for callbacks such as
 //! `turn_see`).
 
+use crate::dungeon::{Dungeon, DUNGEON};
 use crate::game::globals;
 use crate::rnd::Random;
+use crate::ui::terminal::{UiState, UI};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
@@ -25,20 +27,20 @@ const EMPTY: i32 = 0;
 const DAEMON: i32 = -1;
 const MAXDAEMONS: usize = 20;
 
-unsafe fn render_current_level(random: &mut Random) {
-    let generation = crate::level::with_current_level(|level| level.generation());
-    if crate::ui::terminal::UI.level_needs_render(generation) {
-        crate::ui::terminal::UI.clear();
-        let hero = crate::dungeon::DUNGEON.player.pos();
-        crate::draw::enter_room(hero, random);
-        if crate::dungeon::DUNGEON.player.has_flag(crate::entity::player::MonsterFlags::SEEMONST) {
-            crate::item::potions::turn_see(false as u8, random, &crate::dungeon::DUNGEON);
+pub(crate) unsafe fn render_current_level_in(dungeon: &Dungeon, ui: &UiState, random: &mut Random) {
+    let generation = dungeon.with_level(|level| level.generation());
+    if ui.level_needs_render(generation) {
+        ui.clear();
+        let hero = dungeon.player.pos();
+        crate::draw::enter_room_in(dungeon, ui, hero, random);
+        if dungeon.player.has_flag(crate::entity::player::MonsterFlags::SEEMONST) {
+            crate::item::potions::turn_see(false as u8, random, dungeon);
         }
-        crate::draw::write_cell_glyph(hero, '@');
-        crate::ui::output::refresh();
+        ui.write_glyph_at(hero, '@');
+        crate::ui::output::refresh_in(ui);
     }
-    crate::ui::output::status();
-    crate::ui::output::render_pending();
+    crate::ui::output::status_in(dungeon, ui);
+    crate::ui::output::render_pending_in(ui);
 }
 
 /// A delayed-action callback, identified by a stable tag.
@@ -74,52 +76,64 @@ impl Daemon {
     /// (`DUNGEON.player`, `DUNGEON.monster_list`, `DUNGEON`, ...); the game is
     /// single-threaded, so callers must not invoke this concurrently.
     pub unsafe fn run(self, arg: i32, random: &mut Random) {
+        self.run_in(&DUNGEON, &UI, arg, random);
+    }
+
+    pub(crate) unsafe fn run_in(self, dungeon: &Dungeon, ui: &UiState, arg: i32, random: &mut Random) {
         match self {
-            Daemon::Rollwand => crate::daemons::rollwand(random),
-            Daemon::Doctor => crate::daemons::doctor(random),
-            Daemon::Stomach => crate::daemons::stomach(random, &crate::dungeon::DUNGEON.command_state.no_command),
+            Daemon::Rollwand => crate::daemons::rollwand_in(dungeon, random),
+            Daemon::Doctor => crate::daemons::doctor_in(dungeon, random),
+            Daemon::Stomach => crate::daemons::stomach_in(dungeon, ui, random, &dungeon.command_state.no_command, || {
+                if std::ptr::eq(dungeon, &DUNGEON) {
+                    crate::rip::death(b's');
+                    crate::startup::exit_requested()
+                } else {
+                    dungeon.set_playing(false);
+                    true
+                }
+            }),
             Daemon::Runners => crate::entity::chase::runners(
                 random,
-                &crate::dungeon::DUNGEON,
-                &crate::dungeon::DUNGEON.command_state.running,
-                &crate::dungeon::DUNGEON.command_state.count,
-                &crate::dungeon::DUNGEON.player.quiet,
-                &crate::dungeon::DUNGEON.command_state.to_death,
-                &crate::dungeon::DUNGEON.command_state.kamikaze,
-                &crate::dungeon::DUNGEON.command_state.has_hit,
-                &crate::dungeon::DUNGEON.command_state.max_hit,
-                &crate::dungeon::DUNGEON.command_state.no_command,
-                &crate::dungeon::DUNGEON.command_state.vf_hit,
-                &crate::dungeon::DUNGEON.player.purse,
-                crate::dungeon::DUNGEON.fight_flush_atomic(),
+                dungeon,
+                &dungeon.command_state.running,
+                &dungeon.command_state.count,
+                &dungeon.player.quiet,
+                &dungeon.command_state.to_death,
+                &dungeon.command_state.kamikaze,
+                &dungeon.command_state.has_hit,
+                &dungeon.command_state.max_hit,
+                &dungeon.command_state.no_command,
+                &dungeon.command_state.vf_hit,
+                &dungeon.player.purse,
+                dungeon.fight_flush_atomic(),
                 &globals::e_levels,
-                &crate::dungeon::DUNGEON.monster_info,
-                &crate::dungeon::DUNGEON.player.inpack,
-                &crate::dungeon::DUNGEON.command_state.last_pick,
-                &crate::dungeon::DUNGEON.player.pack_used,
+                &dungeon.monster_info,
+                &dungeon.player.inpack,
+                &dungeon.command_state.last_pick,
+                &dungeon.player.pack_used,
                 true,
-                &{ crate::dungeon::DUNGEON.arm_info.read().unwrap().clone() },
-                &{ crate::dungeon::DUNGEON.pot_info.read().unwrap().clone() },
-                &{ crate::dungeon::DUNGEON.ring_info.read().unwrap().clone() },
-                &{ crate::dungeon::DUNGEON.scr_info.read().unwrap().clone() },
-                &{ crate::dungeon::DUNGEON.weap_info.read().unwrap().clone() },
-                &{ crate::dungeon::DUNGEON.ws_info.read().unwrap().clone() },
-                crate::dungeon::DUNGEON.see_floor_atomic(),
-                &crate::dungeon::DUNGEON.player.max_stats,
+                &{ dungeon.arm_info.read().unwrap().clone() },
+                &{ dungeon.pot_info.read().unwrap().clone() },
+                &{ dungeon.ring_info.read().unwrap().clone() },
+                &{ dungeon.scr_info.read().unwrap().clone() },
+                &{ dungeon.weap_info.read().unwrap().clone() },
+                &{ dungeon.ws_info.read().unwrap().clone() },
+                dungeon.see_floor_atomic(),
+                &dungeon.player.max_stats,
             ),
-            Daemon::Swander => crate::daemons::swander(),
-            Daemon::Nohaste => crate::daemons::nohaste(),
-            Daemon::Unconfuse => crate::daemons::unconfuse(),
-            Daemon::Unsee => crate::daemons::unsee(),
-            Daemon::Sight => crate::daemons::sight(random),
-            Daemon::Visuals => crate::daemons::visuals(random, crate::dungeon::DUNGEON.jump_atomic()),
-            Daemon::UiRender => render_current_level(random),
+            Daemon::Swander => crate::daemons::swander_in(dungeon),
+            Daemon::Nohaste => crate::daemons::nohaste_in(dungeon, ui),
+            Daemon::Unconfuse => crate::daemons::unconfuse_in(dungeon, ui),
+            Daemon::Unsee => crate::daemons::unsee_in(dungeon, ui),
+            Daemon::Sight => crate::daemons::sight_in(dungeon, ui, random),
+            Daemon::Visuals => crate::daemons::visuals_in(dungeon, ui, random, dungeon.jump_atomic()),
+            Daemon::UiRender => render_current_level_in(dungeon, ui, random),
             Daemon::TurnSee => {
-                let _ = crate::item::potions::turn_see(arg as u8, random, &crate::dungeon::DUNGEON);
+                let _ = crate::item::potions::turn_see(arg as u8, random, dungeon);
             }
-            Daemon::ComeDown => crate::daemons::come_down(),
-            Daemon::Land => crate::daemons::land(),
-            Daemon::RingEffects => crate::daemons::ring_effects(random, &crate::dungeon::DUNGEON.command_state.no_move),
+            Daemon::ComeDown => crate::daemons::come_down_in(dungeon, ui),
+            Daemon::Land => crate::daemons::land_in(dungeon, ui),
+            Daemon::RingEffects => crate::daemons::ring_effects_in(dungeon, ui, random, &dungeon.command_state.no_move),
         }
     }
 
@@ -351,9 +365,11 @@ pub unsafe fn kill_daemon(func: Daemon) {
 /// # Safety
 /// Runs game-state callbacks; single-threaded use only.
 pub unsafe fn do_daemons(flag: i32, random: &mut Random) {
-    crate::dungeon::DUNGEON.scheduler.run_daemons_with(flag, |f, arg| {
-        f.run(arg, random);
-    });
+    run_daemons_in(&DUNGEON, &UI, flag, random);
+}
+
+pub(crate) unsafe fn run_daemons_in(dungeon: &Dungeon, ui: &UiState, flag: i32, random: &mut Random) {
+    dungeon.scheduler.run_daemons_with(flag, |f, arg| f.run_in(dungeon, ui, arg, random));
 }
 
 /// Light a fuse: inserts `func` with a countdown of `time` turns.
@@ -386,9 +402,11 @@ pub unsafe fn extinguish(func: Daemon) {
 /// # Safety
 /// Runs game-state callbacks; single-threaded use only.
 pub unsafe fn do_fuses(flag: i32, random: &mut Random) {
-    crate::dungeon::DUNGEON.scheduler.run_fuses_with(flag, |f, arg| {
-        f.run(arg, random);
-    });
+    run_fuses_in(&DUNGEON, &UI, flag, random);
+}
+
+pub(crate) unsafe fn run_fuses_in(dungeon: &Dungeon, ui: &UiState, flag: i32, random: &mut Random) {
+    dungeon.scheduler.run_fuses_with(flag, |f, arg| f.run_in(dungeon, ui, arg, random));
 }
 
 #[cfg(test)]

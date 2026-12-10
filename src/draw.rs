@@ -20,7 +20,8 @@ use crate::entity::chase::{roomin, see_monst};
 use crate::entity::monsters::wake_monster;
 use crate::entity::player::{MonsterFlags, Thing};
 use crate::game;
-use crate::dungeon::DUNGEON;
+use crate::dungeon::{Dungeon, DUNGEON};
+use crate::ui::terminal::{UiState, UI};
 use crate::game::MonsterId;
 use crate::item::arena::ThingId;
 use crate::level::{with_current_level, with_current_level_mut};
@@ -117,7 +118,11 @@ fn wall_glyph(lvl: &crate::level::Level, y: usize, x: usize) -> u8 {
 /// Hidden doors render like the wall segment they replace until revealed;
 /// hidden traps render like floor until seen; passages always render `#`.
 pub(crate) unsafe fn terrain_chat_at(y: i32, x: i32) -> u8 {
-    with_current_level(|lvl| {
+    terrain_chat_at_in(&DUNGEON, y, x)
+}
+
+fn terrain_chat_at_in(dungeon: &Dungeon, y: i32, x: i32) -> u8 {
+    dungeon.with_level(|lvl| {
         let (yu, xu) = (y as usize, x as usize);
         let tile = lvl.map.get(IVec2::new(x, y)).unwrap_or(Tile::Empty);
         let idx = cell_index(yu, xu);
@@ -165,12 +170,16 @@ pub(crate) fn obj_glyph(id: ThingId) -> char {
 }
 
 pub(crate) unsafe fn cell_glyph(y: i32, x: i32) -> u8 {
-    if let Some(id) = crate::misc::find_obj_id(y, x) {
-        if let Some(otype) = crate::item::arena::with_object(&DUNGEON.objects, id, |data| data.o_type) {
+    cell_glyph_in(&DUNGEON, y, x)
+}
+
+fn cell_glyph_in(dungeon: &Dungeon, y: i32, x: i32) -> u8 {
+    if let Some(id) = crate::misc::find_obj_id_in(dungeon, y, x) {
+        if let Some(otype) = crate::item::arena::with_object(&dungeon.objects, id, |data| data.o_type) {
             return item_glyph(otype) as u8;
         }
     }
-    terrain_chat_at(y, x)
+    terrain_chat_at_in(dungeon, y, x)
 }
 
 /// Redraw one cell from the current game model.
@@ -183,7 +192,11 @@ pub(crate) unsafe fn redraw_cell(y: i32, x: i32) {
 /// screen character; callers must not cast `t_type`/`t_disguise` themselves.
 #[inline]
 pub(crate) fn monster_glyph(id: MonsterId) -> char {
-    DUNGEON.monster_list
+    monster_glyph_in(&DUNGEON, id)
+}
+
+pub(crate) fn monster_glyph_in(dungeon: &Dungeon, id: MonsterId) -> char {
+    dungeon.monster_list
         .with(id, |t| match t {
             Thing::Monster { data } => data.t_disguise as char,
             Thing::Object { .. } => ' ',
@@ -195,7 +208,11 @@ pub(crate) fn monster_glyph(id: MonsterId) -> char {
 /// identity, or a random letter under hallucination.
 #[inline]
 pub(crate) fn monster_type_glyph(id: MonsterId) -> char {
-    DUNGEON.monster_list
+    monster_type_glyph_in(&DUNGEON, id)
+}
+
+pub(crate) fn monster_type_glyph_in(dungeon: &Dungeon, id: MonsterId) -> char {
+    dungeon.monster_list
         .with(id, |t| match t {
             Thing::Monster { data } => data.t_type.map_or(' ', |m| m.glyph() as char),
             Thing::Object { .. } => ' ',
@@ -223,9 +240,13 @@ pub(crate) fn screen_glyph_at(pos: IVec2) -> char {
 /// Write a world-cell glyph with reverse video enabled.
 #[inline]
 pub(crate) fn write_reverse_video_cell_glyph(pos: IVec2, glyph: char) {
-    crate::ui::terminal::UI.set_reverse_video(true);
-    crate::ui::terminal::UI.write_glyph_at(pos, glyph);
-    crate::ui::terminal::UI.set_reverse_video(false);
+    write_reverse_video_cell_glyph_in(&UI, pos, glyph);
+}
+
+pub(crate) fn write_reverse_video_cell_glyph_in(ui: &UiState, pos: IVec2, glyph: char) {
+    ui.set_reverse_video(true);
+    ui.write_glyph_at(pos, glyph);
+    ui.set_reverse_video(false);
 }
 
 /// Visible glyph at `(y, x)`: a monster's disguise if one stands here,
@@ -246,7 +267,11 @@ pub(crate) unsafe fn winat(y: i32, x: i32) -> u8 {
 /// grids: passage component number, `F_PASS`, `F_SEEN`, `F_REAL`, and the
 /// trap-kind nibble (overlapping low bits exactly as the legacy byte).
 pub(crate) unsafe fn flat_at(y: i32, x: i32) -> u8 {
-    with_current_level(|lvl| {
+    flat_at_in(&DUNGEON, y, x)
+}
+
+pub(crate) fn flat_at_in(dungeon: &Dungeon, y: i32, x: i32) -> u8 {
+    dungeon.with_level(|lvl| {
         let idx = cell_index(y as usize, x as usize);
         let mut f: u8 = lvl.flags.passnum[idx] & (F_PNUM as u8);
         if lvl.flags.passage[idx] {
@@ -275,7 +300,11 @@ pub(crate) unsafe fn is_trap_cell(y: i32, x: i32) -> bool {
 
 /// Mark `(y, x)` seen (drawn/identified).
 pub(crate) unsafe fn set_seen_at(y: i32, x: i32) {
-    with_current_level_mut(|lvl| {
+    set_seen_at_in(&DUNGEON, y, x);
+}
+
+fn set_seen_at_in(dungeon: &Dungeon, y: i32, x: i32) {
+    dungeon.with_level_mut(|lvl| {
         let idx = cell_index(y as usize, x as usize);
         if let Some(seen) = lvl.flags.seen.get_mut(idx) {
             *seen = true;
@@ -285,7 +314,11 @@ pub(crate) unsafe fn set_seen_at(y: i32, x: i32) {
 
 /// Reveal a secret door / wall segment at `(y, x)` (sets the real bit).
 pub(crate) unsafe fn reveal_secret_at(y: i32, x: i32) {
-    with_current_level_mut(|lvl| {
+    reveal_secret_at_in(&DUNGEON, y, x);
+}
+
+pub(crate) fn reveal_secret_at_in(dungeon: &Dungeon, y: i32, x: i32) {
+    dungeon.with_level_mut(|lvl| {
         let idx = cell_index(y as usize, x as usize);
         if let Some(real) = lvl.flags.real.get_mut(idx) {
             *real = true;
@@ -401,6 +434,10 @@ pub unsafe fn add_pass() {
 /// This routine actually draws the screen. Called with `wakeup` true to
 /// wake monsters that the hero can now see.
 pub unsafe fn look(wakeup: u8, random: &mut Random, see_floor: &AtomicU8, jump: &AtomicU8, firstmove: &AtomicU8, door_stop: &AtomicU8, runch: &crate::command_dispatch::CommandValue<crate::direction::Direction>, history: &LampHistory) {
+    look_in(&DUNGEON, &UI, wakeup, random, see_floor, jump, firstmove, door_stop, runch, history);
+}
+
+pub(crate) unsafe fn look_in(dungeon: &Dungeon, ui: &UiState, wakeup: u8, random: &mut Random, see_floor: &AtomicU8, jump: &AtomicU8, firstmove: &AtomicU8, door_stop: &AtomicU8, runch: &crate::command_dispatch::CommandValue<crate::direction::Direction>, history: &LampHistory) {
     let mut ch: i32;
     let mut ey: i32;
     let mut ex: i32;
@@ -411,21 +448,21 @@ pub unsafe fn look(wakeup: u8, random: &mut Random, see_floor: &AtomicU8, jump: 
     let mut sx: i32;
     let mut sumhero: i32 = 0;
     let mut diffhero: i32 = 0;
-    let hero = hero_pos();
-    update_lamp_history(history, hero, || DUNGEON.player.room(),
-        |oldpos, oldrp| erase_lamp(oldpos, oldrp, see_floor.load(Ordering::Relaxed) != 0));
+    let hero = dungeon.player.pos();
+    update_lamp_history(history, hero, || dungeon.player.room(),
+        |oldpos, oldrp| erase_lamp_in(dungeon, ui, oldpos, oldrp, see_floor.load(Ordering::Relaxed) != 0));
 
     ey = hero.y + 1;
     ex = hero.x + 1;
     sx = hero.x - 1;
     sy = hero.y - 1;
-    if door_stop.load(Ordering::Relaxed) != 0 && firstmove.load(Ordering::Relaxed) == 0 && DUNGEON.command_state.running.load(Ordering::Relaxed) != 0 {
+    if door_stop.load(Ordering::Relaxed) != 0 && firstmove.load(Ordering::Relaxed) == 0 && dungeon.command_state.running.load(Ordering::Relaxed) != 0 {
         sumhero = hero.y + hero.x;
         diffhero = hero.y - hero.x;
     }
 
-    pch = cell_glyph(hero.y, hero.x);
-    pfl = flat_at(hero.y, hero.x);
+    pch = cell_glyph_in(dungeon, hero.y, hero.x);
+    pfl = flat_at_in(dungeon, hero.y, hero.x);
 
     for y in sy..=ey {
         if y <= 0 || y >= GameConfig::SCREEN_LINES - 1 {
@@ -435,16 +472,16 @@ pub unsafe fn look(wakeup: u8, random: &mut Random, see_floor: &AtomicU8, jump: 
             if x < 0 || x >= GameConfig::SCREEN_COLS {
                 continue;
             }
-            if !player_has(MonsterFlags::BLIND) && y == hero.y && x == hero.x {
+            if !dungeon.player.has_flag(MonsterFlags::BLIND) && y == hero.y && x == hero.x {
                 continue;
             }
 
-            ch = cell_glyph(y, x) as i32;
+            ch = cell_glyph_in(dungeon, y, x) as i32;
             if ch == b' ' as i32 {
                 continue;
             }
 
-            let fl = flat_at(y, x);
+            let fl = flat_at_in(dungeon, y, x);
             if pch != DOOR
                 && ch != DOOR as i32
                 && (pfl as u8 & F_PASS as u8) != (fl as u8 & F_PASS as u8)
@@ -456,28 +493,28 @@ pub unsafe fn look(wakeup: u8, random: &mut Random, see_floor: &AtomicU8, jump: 
             {
                 if hero.x != x
                     && hero.y != y
-                    && !game::tile_at(y, hero.x).is_walkable()
-                    && !game::tile_at(hero.y, x).is_walkable()
+                    && !dungeon.with_level(|level| level.tile_at(y as usize, hero.x as usize)).is_walkable()
+                    && !dungeon.with_level(|level| level.tile_at(hero.y as usize, x as usize)).is_walkable()
                 {
                     continue;
                 }
             }
 
-            let tp = game::monster_id_at(y, x);
+            let tp = dungeon.monster_map.at(y as usize, x as usize);
             match tp {
                 None => {
-                    ch = trip_ch(y, x, ch, random);
+                    ch = trip_ch_in(dungeon, y, x, ch, random);
                 }
                 Some(id) => {
-                    let invis = DUNGEON.monster_list
+                    let invis = dungeon.monster_list
                         .with(id, |t| match t {
                             Thing::Monster { data } => data.t_flags.contains(MonsterFlags::INVIS),
                             Thing::Object { .. } => false,
                         })
                         .unwrap_or(false);
-                    if player_has(MonsterFlags::SEEMONST) && invis {
+                    if dungeon.player.has_flag(MonsterFlags::SEEMONST) && invis {
                         if door_stop.load(Ordering::Relaxed) != 0 && firstmove.load(Ordering::Relaxed) == 0 {
-                            DUNGEON.command_state.running.store(false as u8, Ordering::Relaxed);
+                            dungeon.command_state.running.store(false as u8, Ordering::Relaxed);
                         }
                         continue;
                     }
@@ -486,15 +523,15 @@ pub unsafe fn look(wakeup: u8, random: &mut Random, see_floor: &AtomicU8, jump: 
                             y,
                             x,
                             random,
-                            &DUNGEON,
-                            &DUNGEON.monster_info,
+                            dungeon,
+                            &dungeon.monster_info,
                         );
                     }
-                    if see_monst(id, &DUNGEON) != 0 {
-                        if player_has(MonsterFlags::HALU) {
+                    if see_monst(id, dungeon) != 0 {
+                        if dungeon.player.has_flag(MonsterFlags::HALU) {
                             ch = random.rnd(26) + b'A' as i32;
                         } else {
-                            ch = DUNGEON.monster_list
+                            ch = dungeon.monster_list
                                 .with(id, |t| match t {
                                     Thing::Monster { data } => data.t_disguise as i32,
                                     Thing::Object { .. } => ch,
@@ -505,27 +542,27 @@ pub unsafe fn look(wakeup: u8, random: &mut Random, see_floor: &AtomicU8, jump: 
                 }
             }
 
-            if player_has(MonsterFlags::BLIND) && (y != hero.y || x != hero.x) {
+            if dungeon.player.has_flag(MonsterFlags::BLIND) && (y != hero.y || x != hero.x) {
                 continue;
             }
 
-            crate::ui::terminal::UI.move_cursor(IVec2::new(x, y));
-            let player_room = DUNGEON.player.room();
+            ui.move_cursor(IVec2::new(x, y));
+            let player_room = dungeon.player.room();
             if player_room.is_some()
-                && crate::game::room_dark(player_room)
-                && !crate::game::room_gone(player_room)
+                && dungeon.with_level(|level| level.room_dark(player_room))
+                && !dungeon.with_level(|level| level.room_gone(player_room))
                 && see_floor.load(Ordering::Relaxed) == 0
                 && ch == FLOOR as i32
             {
                 ch = b' ' as i32;
             }
 
-            let screen_ch = crate::ui::terminal::UI.glyph_at_cursor() as i32;
+            let screen_ch = ui.glyph_at_cursor() as i32;
             if tp.is_none() || ch != screen_ch {
-                crate::ui::terminal::UI.write_glyph((ch as u8) as char);
+                ui.write_glyph((ch as u8) as char);
             }
 
-            if door_stop.load(Ordering::Relaxed) != 0 && firstmove.load(Ordering::Relaxed) == 0 && DUNGEON.command_state.running.load(Ordering::Relaxed) != 0 {
+            if door_stop.load(Ordering::Relaxed) != 0 && firstmove.load(Ordering::Relaxed) == 0 && dungeon.command_state.running.load(Ordering::Relaxed) != 0 {
                 if runch.get() == crate::direction::Direction::West && x == ex {
                     continue;
                 }
@@ -553,7 +590,7 @@ pub unsafe fn look(wakeup: u8, random: &mut Random, see_floor: &AtomicU8, jump: 
 
                 if ch == DOOR as i32 {
                     if x == hero.x || y == hero.y {
-                        DUNGEON.command_state.running.store(false as u8, Ordering::Relaxed);
+                        dungeon.command_state.running.store(false as u8, Ordering::Relaxed);
                     }
                 } else if ch == PASSAGE as i32 {
                     if x == hero.x || y == hero.y {
@@ -565,17 +602,17 @@ pub unsafe fn look(wakeup: u8, random: &mut Random, see_floor: &AtomicU8, jump: 
                     || ch == b' ' as i32
                 {
                 } else {
-                    DUNGEON.command_state.running.store(false as u8, Ordering::Relaxed);
+                    dungeon.command_state.running.store(false as u8, Ordering::Relaxed);
                 }
             }
         }
     }
 
     if stop_at_intersection(door_stop, firstmove, passcount) {
-        DUNGEON.command_state.running.store(false as u8, Ordering::Relaxed);
+        dungeon.command_state.running.store(false as u8, Ordering::Relaxed);
     }
-    if DUNGEON.command_state.running.load(Ordering::Relaxed) == 0 || jump.load(Ordering::Relaxed) == 0 {
-        crate::ui::terminal::UI.write_glyph_at(IVec2::new(hero.x, hero.y), '@');
+    if dungeon.command_state.running.load(Ordering::Relaxed) == 0 || jump.load(Ordering::Relaxed) == 0 {
+        ui.write_glyph_at(IVec2::new(hero.x, hero.y), '@');
     }
 }
 
@@ -619,7 +656,11 @@ fn update_lamp_history(history: &LampHistory, hero: IVec2,
 /// trip_ch:
 /// Maybe trip on a hallucination — randomize a visible glyph.
 pub unsafe fn trip_ch(y: i32, x: i32, ch: i32, random: &mut Random) -> i32 {
-    if player_has(MonsterFlags::HALU) && DUNGEON.command_state.after.load(Ordering::Relaxed) != 0 {
+    trip_ch_in(&DUNGEON, y, x, ch, random)
+}
+
+fn trip_ch_in(dungeon: &Dungeon, y: i32, x: i32, ch: i32, random: &mut Random) -> i32 {
+    if dungeon.player.has_flag(MonsterFlags::HALU) && dungeon.command_state.after.load(Ordering::Relaxed) != 0 {
         let tile = ch as u8;
         if tile != FLOOR
             && tile != PASSAGE
@@ -628,7 +669,7 @@ pub unsafe fn trip_ch(y: i32, x: i32, ch: i32, random: &mut Random) -> i32 {
             && tile != b' ' as u8
             && tile != b'-' as u8
             && tile != b'|' as u8
-            && !(y == game::stairs().y && x == game::stairs().x && DUNGEON.seen_stairs())
+            && !(y == dungeon.stairs().y && x == dungeon.stairs().x && dungeon.seen_stairs())
         {
             return random.rnd(26) as u8 as i32;
         }
@@ -639,11 +680,15 @@ pub unsafe fn trip_ch(y: i32, x: i32, ch: i32, random: &mut Random) -> i32 {
 /// erase_lamp:
 /// Clear the highlighted floor cells when a lamp fades in a dark room.
 pub unsafe fn erase_lamp(pos: IVec2, rp: Option<usize>, floor_visible: bool) {
+    erase_lamp_in(&DUNGEON, &UI, pos, rp, floor_visible);
+}
+
+fn erase_lamp_in(dungeon: &Dungeon, ui: &UiState, pos: IVec2, rp: Option<usize>, floor_visible: bool) {
     if !(floor_visible
         && rp.is_some()
-        && crate::game::room_dark(rp)
-        && !crate::game::room_gone(rp)
-        && !player_has(MonsterFlags::BLIND))
+        && dungeon.with_level(|level| level.room_dark(rp))
+        && !dungeon.with_level(|level| level.room_gone(rp))
+        && !dungeon.player.has_flag(MonsterFlags::BLIND))
     {
         return;
     }
@@ -653,13 +698,13 @@ pub unsafe fn erase_lamp(pos: IVec2, rp: Option<usize>, floor_visible: bool) {
     let sy = pos.y - 1;
     for x in pos.x - 1..=ex {
         for y in sy..=ey {
-            let hero = hero_pos();
+            let hero = dungeon.player.pos();
             if y == hero.y && x == hero.x {
                 continue;
             }
-            crate::ui::terminal::UI.move_cursor(IVec2::new(x, y));
-            if crate::ui::terminal::UI.glyph_at_cursor() as u8 == FLOOR {
-                crate::ui::terminal::UI.write_glyph(' ');
+            ui.move_cursor(IVec2::new(x, y));
+            if ui.glyph_at_cursor() as u8 == FLOOR {
+                ui.write_glyph(' ');
             }
         }
     }
@@ -680,19 +725,23 @@ unsafe fn cchar_at_cursor() -> u8 {
 /// enter_room:
 /// Code that is executed whenever the hero appears in a room.
 pub unsafe fn enter_room(cp: IVec2, random: &mut Random) {
-    let rp = roomin(cp, &DUNGEON);
+    enter_room_in(&DUNGEON, &UI, cp, random);
+}
+
+pub(crate) unsafe fn enter_room_in(dungeon: &Dungeon, ui: &UiState, cp: IVec2, random: &mut Random) {
+    let rp = roomin(cp, dungeon);
     if rp.is_none() {
         return;
     }
 
-    DUNGEON.player.set_room(rp);
-    DUNGEON.door_open(rp, random);
+    dungeon.player.set_room(rp);
+    dungeon.door_open(rp, random);
 
-    if crate::game::room_dark(rp) || player_has(MonsterFlags::BLIND) {
+    if dungeon.with_level(|level| level.room_dark(rp)) || dungeon.player.has_flag(MonsterFlags::BLIND) {
         return;
     }
 
-    let (pos, size) = match crate::game::room_bounds(rp) {
+    let (pos, size) = match dungeon.with_level(|level| level.room_bounds(rp)) {
         Some(b) => b,
         None => return,
     };
@@ -702,36 +751,36 @@ pub unsafe fn enter_room(cp: IVec2, random: &mut Random) {
     let x_end = x0 + size.x;
     let mut y = y0;
     while y < y_end {
-        crate::ui::terminal::UI.move_cursor(IVec2::new(x0, y));
+        ui.move_cursor(IVec2::new(x0, y));
         let mut x = x0;
         while x < x_end {
-            let tp = game::monster_id_at(y, x);
-            let ch = cell_glyph(y, x);
+            let tp = dungeon.monster_map.at(y as usize, x as usize);
+            let ch = cell_glyph_in(dungeon, y, x);
 
             match tp {
                 None => {
-                    if cchar_at_cursor() != ch {
-                        crate::ui::terminal::UI.write_glyph((ch as u8) as char);
+                    if ui.glyph_at_cursor() as u8 != ch {
+                        ui.write_glyph((ch as u8) as char);
                     } else {
-                        crate::ui::terminal::UI.move_cursor(IVec2::new(x + 1, y));
+                        ui.move_cursor(IVec2::new(x + 1, y));
                     }
                 }
                 Some(id) => {
-                    DUNGEON.monster_list.with_mut(id, |t| {
+                    dungeon.monster_list.with_mut(id, |t| {
                         if let Thing::Monster { data } = t {
                             data.t_oldch = ch as u8;
                         }
                     });
-                    if see_monst(id, &DUNGEON) == 0 {
-                        if player_has(MonsterFlags::SEEMONST) {
-                            crate::ui::terminal::UI.set_reverse_video(true);
-                            crate::ui::terminal::UI.write_glyph(monster_glyph(id));
-                            crate::ui::terminal::UI.set_reverse_video(false);
+                    if see_monst(id, dungeon) == 0 {
+                        if dungeon.player.has_flag(MonsterFlags::SEEMONST) {
+                            ui.set_reverse_video(true);
+                            ui.write_glyph(monster_glyph_in(dungeon, id));
+                            ui.set_reverse_video(false);
                         } else {
-                            crate::ui::terminal::UI.write_glyph((ch as u8) as char);
+                            ui.write_glyph((ch as u8) as char);
                         }
                     } else {
-                        crate::ui::terminal::UI.write_glyph(monster_glyph(id));
+                        ui.write_glyph(monster_glyph_in(dungeon, id));
                     }
                 }
             }
@@ -744,29 +793,33 @@ pub unsafe fn enter_room(cp: IVec2, random: &mut Random) {
 /// leave_room:
 /// Code for when the hero exits a room.
 pub unsafe fn leave_room(cp: IVec2, random: &mut Random) {
-    let rp = DUNGEON.player.room();
+    leave_room_in(&DUNGEON, &UI, cp, random);
+}
+
+pub(crate) unsafe fn leave_room_in(dungeon: &Dungeon, ui: &UiState, cp: IVec2, random: &mut Random) {
+    let rp = dungeon.player.room();
     if rp.is_none() {
         return;
     }
 
-    if crate::game::room_maze(rp) {
+    if dungeon.with_level(|level| level.room_maze(rp)) {
         return;
     }
 
-    let floor = if crate::game::room_gone(rp) {
+    let floor = if dungeon.with_level(|level| level.room_gone(rp)) {
         PASSAGE
-    } else if !crate::game::room_dark(rp) || player_has(MonsterFlags::BLIND) {
+    } else if !dungeon.with_level(|level| level.room_dark(rp)) || dungeon.player.has_flag(MonsterFlags::BLIND) {
         FLOOR
     } else {
         SPACE
     };
 
-    let pnum = (flat_at(cp.y, cp.x) as u8 & F_PNUM as u8) as usize;
+    let pnum = (flat_at_in(dungeon, cp.y, cp.x) as u8 & F_PNUM as u8) as usize;
     if pnum < GameConfig::MAX_PASSAGES {
-        DUNGEON.player.set_room(None);
+        dungeon.player.set_room(None);
     }
 
-    let (pos, size) = match crate::game::room_bounds(rp) {
+    let (pos, size) = match dungeon.with_level(|level| level.room_bounds(rp)) {
         Some(b) => b,
         None => return,
     };
@@ -778,20 +831,20 @@ pub unsafe fn leave_room(cp: IVec2, random: &mut Random) {
     while y < y_end {
         let mut x = x0;
         while x < x_end {
-            crate::ui::terminal::UI.move_cursor(IVec2::new(x, y));
-            let ch = cchar_at_cursor();
+            ui.move_cursor(IVec2::new(x, y));
+            let ch = ui.glyph_at_cursor() as u8;
             if ch == FLOOR {
                 if floor == SPACE && ch != SPACE {
-                    crate::ui::terminal::UI.write_glyph((SPACE as u8) as char);
+                    ui.write_glyph((SPACE as u8) as char);
                 }
             } else if is_upper(ch) {
-                if player_has(MonsterFlags::SEEMONST) {
-                    crate::ui::terminal::UI.set_reverse_video(true);
-                    crate::ui::terminal::UI.write_glyph((ch as u8) as char);
-                    crate::ui::terminal::UI.set_reverse_video(false);
+                if dungeon.player.has_flag(MonsterFlags::SEEMONST) {
+                    ui.set_reverse_video(true);
+                    ui.write_glyph((ch as u8) as char);
+                    ui.set_reverse_video(false);
                 } else {
-                    let out = if game::is_door_at(y, x) { DOOR } else { floor };
-                    crate::ui::terminal::UI.write_glyph((out as u8) as char);
+                    let out = if dungeon.with_level(|level| level.is_door_at(y as usize, x as usize)) { DOOR } else { floor };
+                    ui.write_glyph((out as u8) as char);
                 }
             }
             x += 1;
@@ -799,18 +852,22 @@ pub unsafe fn leave_room(cp: IVec2, random: &mut Random) {
         y += 1;
     }
 
-    DUNGEON.door_open(rp, random);
+    dungeon.door_open(rp, random);
 }
 
 /// turnref:
 /// Decide whether to refresh at a passage turning or not.
 pub unsafe fn turnref(jump: &AtomicU8) {
-    let hero = hero_pos();
-    if (flat_at(hero.y, hero.x) as u8 & F_SEEN as u8) == 0 {
+    turnref_in(&DUNGEON, &UI, jump);
+}
+
+pub(crate) fn turnref_in(dungeon: &Dungeon, ui: &UiState, jump: &AtomicU8) {
+    let hero = dungeon.player.pos();
+    if flat_at_in(dungeon, hero.y, hero.x) & F_SEEN == 0 {
         if jump.load(Ordering::Relaxed) != 0 {
-            output::refresh();
+            output::refresh_in(ui);
         }
-        set_seen_at(hero.y, hero.x);
+        set_seen_at_in(dungeon, hero.y, hero.x);
     }
 }
 

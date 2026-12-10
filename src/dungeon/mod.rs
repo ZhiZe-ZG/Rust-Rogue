@@ -125,6 +125,48 @@ pub struct Dungeon {
 }
 
 impl Dungeon {
+    /// Create an independent game with the standard starting inventory,
+    /// first level, and scheduled gameplay effects.
+    pub fn new_game(seed: i32) -> Self {
+        let dungeon = Self::empty();
+        dungeon.seed_game(seed);
+        // These legacy initialization routines operate on the fresh dungeon.
+        unsafe {
+            dungeon.initialize_player_and_items();
+            dungeon.start_first_level();
+        }
+        dungeon
+    }
+
+    pub(crate) fn seed_game(&self, seed: i32) {
+        self.set_seed_metadata(seed);
+        self.random.lock().unwrap().set_seed(seed);
+    }
+
+    pub(crate) unsafe fn initialize_player_and_items(&self) {
+        use crate::init::{init_colors, init_materials, init_names, init_player, init_probs, init_stones};
+
+        init_probs(self);
+        init_player(self);
+        init_names(self);
+        init_colors(self);
+        init_stones(self);
+        init_materials(self);
+    }
+
+    pub(crate) unsafe fn start_first_level(&self) {
+        use crate::daemon::Daemon;
+        const AFTER: i32 = 2;
+        const WANDERTIME: i32 = 70;
+
+        self.new_level();
+        self.scheduler.start_daemon(Daemon::Runners, 0, AFTER);
+        self.scheduler.start_daemon(Daemon::Doctor, 0, AFTER);
+        self.scheduler.fuse(Daemon::Swander, 0, WANDERTIME, AFTER);
+        self.scheduler.start_daemon(Daemon::Stomach, 0, AFTER);
+        self.scheduler.start_daemon(Daemon::RingEffects, 0, AFTER);
+    }
+
     pub(crate) fn wizard_mode(&self) -> i32 {
         self.wizard_mode.load(Ordering::Relaxed)
     }

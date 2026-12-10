@@ -12,16 +12,18 @@ use crate::rnd::Random;
 use glam::IVec2;
 use std::sync::atomic::Ordering;
 
-use crate::ui::output::{addmsg_str, msg_str};
 
-use crate::daemon::{extinguish, fuse, kill_daemon, start_daemon, Daemon};
-use crate::draw::enter_room;
+use crate::daemon::Daemon;
 use crate::entity::chase::{cansee, see_monst};
 use crate::entity::monsters::{wanderer, MonsterType};
 use crate::entity::player::{MonsterFlags, Thing};
-use crate::dungeon::DUNGEON;
+use crate::dungeon::{Dungeon, DUNGEON};
 use crate::item::rings::{ring_eat, RingType};
-use crate::misc::{choose_str, rnd_thing, spread};
+use crate::misc::{rnd_thing, spread};
+
+fn choose_str_in(dungeon: &Dungeon, hallucinating: &'static str, normal: &'static str) -> &'static str {
+    if dungeon.player.has_flag(MonsterFlags::HALU) { hallucinating } else { normal }
+}
 use crate::rip::death;
 
 // ─── Constants ───────────────────────────────────────────────────────────────
@@ -47,8 +49,8 @@ use crate::game::globals::{
 
 /// The `(position, disguise, oldch, flags)` of a monster `id`, if it exists.
 #[inline]
-fn monster_view(id: crate::game::MonsterId) -> Option<(IVec2, u8, u8, MonsterFlags)> {
-    DUNGEON.monster_list
+fn monster_view(dungeon: &Dungeon, id: crate::game::MonsterId) -> Option<(IVec2, u8, u8, MonsterFlags)> {
+    dungeon.monster_list
         .with(id, |t| match t {
             Thing::Monster { data } => {
                 Some((data.t_pos, data.t_disguise, data.t_oldch, data.t_flags))
@@ -62,14 +64,18 @@ fn monster_view(id: crate::game::MonsterId) -> Option<(IVec2, u8, u8, MonsterFla
 
 /// Apply the effects of searching and teleportation rings.
 pub unsafe fn ring_effects(random: &mut Random, no_move: &std::sync::atomic::AtomicI32) {
-    let equipment = DUNGEON.player.equipment();
+    ring_effects_in(&DUNGEON, &crate::ui::terminal::UI, random, no_move);
+}
+
+pub(crate) unsafe fn ring_effects_in(dungeon: &Dungeon, ui: &crate::ui::terminal::UiState, random: &mut Random, no_move: &std::sync::atomic::AtomicI32) {
+    let equipment = dungeon.player.equipment();
     for hand in 0..2usize {
         match equipment.ring_type(hand) {
-            Some(RingType::Searching) => crate::command_dispatch::search(random),
+            Some(RingType::Searching) => crate::command_dispatch::search_in(dungeon, ui, random),
             Some(RingType::Teleport) => {
                 if random.rnd(50) == 0
                 {
-                    crate::wizard::teleport(random, DUNGEON.see_floor_atomic(), DUNGEON.jump_atomic(), &DUNGEON.command_state.firstmove, &DUNGEON.command_state.door_stop, &DUNGEON.command_state.runch, &DUNGEON.lamp_history, no_move);
+                    crate::wizard::teleport_in(dungeon, ui, random, dungeon.see_floor_atomic(), dungeon.jump_atomic(), &dungeon.command_state.firstmove, &dungeon.command_state.door_stop, &dungeon.command_state.runch, &dungeon.lamp_history, no_move);
                 }
             }
             _ => {}
@@ -80,96 +86,120 @@ pub unsafe fn ring_effects(random: &mut Random, no_move: &std::sync::atomic::Ato
 /// doctor:
 /// A healing daemon that restores hit points after rest.
 pub unsafe fn doctor(random: &mut Random) {
-    let lv = DUNGEON.player.level();
-    let ohp = DUNGEON.player.stats().hit_points;
-    let quiet = DUNGEON.player.quiet.fetch_add(1, Ordering::Relaxed) + 1;
+    doctor_in(&DUNGEON, random);
+}
+
+pub(crate) unsafe fn doctor_in(dungeon: &Dungeon, random: &mut Random) {
+    let lv = dungeon.player.level();
+    let ohp = dungeon.player.stats().hit_points;
+    let quiet = dungeon.player.quiet.fetch_add(1, Ordering::Relaxed) + 1;
     if lv < 8 {
         if quiet + (lv << 1) > 20 {
-            DUNGEON.player.with_stats_mut(|stats| stats.hit_points += 1);
+            dungeon.player.with_stats_mut(|stats| stats.hit_points += 1);
         }
     } else if quiet >= 3 {
-        DUNGEON.player.with_stats_mut(|stats| {
+        dungeon.player.with_stats_mut(|stats| {
             stats.hit_points += random.rnd(lv - 7) + 1
         });
     }
     // A ring of regeneration adds an extra point on each hand it is worn.
     let regenerations = [0usize, 1]
         .into_iter()
-        .filter(|&hand| DUNGEON.player.equipment().ring_type(hand) == Some(RingType::Regeneration))
+        .filter(|&hand| dungeon.player.equipment().ring_type(hand) == Some(RingType::Regeneration))
         .count() as i32;
     if regenerations != 0 {
-        DUNGEON.player.with_stats_mut(|stats| stats.hit_points += regenerations);
+        dungeon.player.with_stats_mut(|stats| stats.hit_points += regenerations);
     }
-    if ohp != DUNGEON.player.stats().hit_points {
-        let max = DUNGEON.player.stats().max_hit_points;
-        if DUNGEON.player.stats().hit_points > max {
-            DUNGEON.player.with_stats_mut(|stats| stats.hit_points = max);
+    if ohp != dungeon.player.stats().hit_points {
+        let max = dungeon.player.stats().max_hit_points;
+        if dungeon.player.stats().hit_points > max {
+            dungeon.player.with_stats_mut(|stats| stats.hit_points = max);
         }
-        DUNGEON.player.quiet.store(0, Ordering::Relaxed);
+        dungeon.player.quiet.store(0, Ordering::Relaxed);
     }
 }
 
 /// swander:
 /// Called when it is time to start rolling for wandering monsters.
 pub unsafe fn swander() {
-    start_daemon(Daemon::Rollwand, 0, BEFORE);
+    swander_in(&DUNGEON);
+}
+
+pub(crate) unsafe fn swander_in(dungeon: &Dungeon) {
+    dungeon.scheduler.start_daemon(Daemon::Rollwand, 0, BEFORE);
 }
 
 /// rollwand:
 /// Called to roll to see if a wandering monster starts up.
 pub unsafe fn rollwand(random: &mut Random) {
-    let between = DUNGEON.scheduler.advance_between() + 1;
+    rollwand_in(&DUNGEON, random);
+}
+
+pub(crate) unsafe fn rollwand_in(dungeon: &Dungeon, random: &mut Random) {
+    let between = dungeon.scheduler.advance_between() + 1;
     if between >= 4 {
         if random.roll(1, 6) == 4
         {
             wanderer(
                 random,
-                &DUNGEON,
-                &DUNGEON.monster_info,
-                crate::wizard::is_wizard(),
+                dungeon,
+                &dungeon.monster_info,
+                dungeon.wizard_mode() != 0,
             );
-            kill_daemon(Daemon::Rollwand);
-            fuse(Daemon::Swander, 0, spread(70, random), BEFORE);
+            dungeon.scheduler.kill_daemon(Daemon::Rollwand);
+            dungeon.scheduler.fuse(Daemon::Swander, 0, spread(70, random), BEFORE);
         }
-        DUNGEON.scheduler.set_between(0);
+        dungeon.scheduler.set_between(0);
     }
 }
 
 /// unconfuse:
 /// Release the poor player from his confusion.
 pub unsafe fn unconfuse() {
-    DUNGEON.player.remove_flag(MonsterFlags::HUH);
-    msg_str(&format!(
+    unconfuse_in(&DUNGEON, &crate::ui::terminal::UI);
+}
+
+pub(crate) unsafe fn unconfuse_in(dungeon: &Dungeon, ui: &crate::ui::terminal::UiState) {
+    dungeon.player.remove_flag(MonsterFlags::HUH);
+    crate::ui::output::msg_str_in(ui, &format!(
         "you feel less {} now",
-        choose_str("trippy", "confused")
+        choose_str_in(dungeon, "trippy", "confused")
     ));
 }
 
 /// unsee:
 /// Turn off the ability to see invisible.
 pub unsafe fn unsee() {
-    for id in DUNGEON.monster_list.ids() {
-        if let Some((pos, _disguise, oldch, flags)) = monster_view(id) {
+    unsee_in(&DUNGEON, &crate::ui::terminal::UI);
+}
+
+pub(crate) unsafe fn unsee_in(dungeon: &Dungeon, ui: &crate::ui::terminal::UiState) {
+    for id in dungeon.monster_list.ids() {
+        if let Some((pos, _disguise, oldch, flags)) = monster_view(dungeon, id) {
             if flags.contains(MonsterFlags::INVIS) && see_monst(id, &DUNGEON) != 0 {
-                crate::draw::write_cell_glyph(IVec2::new(pos.x, pos.y), oldch as char);
+                ui.write_glyph_at(IVec2::new(pos.x, pos.y), oldch as char);
             }
         }
     }
-    DUNGEON.player.remove_flag(MonsterFlags::CANSEE);
+    dungeon.player.remove_flag(MonsterFlags::CANSEE);
 }
 
 /// sight:
 /// He gets his sight back.
 pub unsafe fn sight(random: &mut Random) {
-    if DUNGEON.player.has_flag(MonsterFlags::BLIND) {
-        extinguish(Daemon::Sight);
-        DUNGEON.player.remove_flag(MonsterFlags::BLIND);
-        let proom = DUNGEON.player.room();
-        if !crate::game::room_gone(proom) {
-            let pos = DUNGEON.player.pos();
-            enter_room(pos, random);
+    sight_in(&DUNGEON, &crate::ui::terminal::UI, random);
+}
+
+pub(crate) unsafe fn sight_in(dungeon: &Dungeon, ui: &crate::ui::terminal::UiState, random: &mut Random) {
+    if dungeon.player.has_flag(MonsterFlags::BLIND) {
+        dungeon.scheduler.extinguish(Daemon::Sight);
+        dungeon.player.remove_flag(MonsterFlags::BLIND);
+        let proom = dungeon.player.room();
+        if !dungeon.with_level(|level| level.room_gone(proom)) {
+            let pos = dungeon.player.pos();
+            crate::draw::enter_room_in(dungeon, ui, pos, random);
         }
-        msg_str(choose_str(
+        crate::ui::output::msg_str_in(ui, choose_str_in(dungeon,
             "far out!  Everything is all cosmic again",
             "the veil of darkness lifts",
         ));
@@ -179,21 +209,31 @@ pub unsafe fn sight(random: &mut Random) {
 /// nohaste:
 /// End the hasting.
 pub unsafe fn nohaste() {
-    DUNGEON.player.remove_flag(MonsterFlags::HASTE);
-    msg_str("you feel yourself slowing down");
+    nohaste_in(&DUNGEON, &crate::ui::terminal::UI);
+}
+
+pub(crate) unsafe fn nohaste_in(dungeon: &Dungeon, ui: &crate::ui::terminal::UiState) {
+    dungeon.player.remove_flag(MonsterFlags::HASTE);
+    crate::ui::output::msg_str_in(ui, "you feel yourself slowing down");
 }
 
 /// stomach:
 /// Digest the hero's food.
 pub unsafe fn stomach(random: &mut Random, no_command: &std::sync::atomic::AtomicI32) {
-    let orig_hungry = DUNGEON.player.hungry_state.load(Ordering::Relaxed);
+    stomach_in(&DUNGEON, &crate::ui::terminal::UI, random, no_command, || {
+        death(b's');
+        crate::startup::exit_requested()
+    });
+}
 
-    if DUNGEON.player.food_left.load(Ordering::Relaxed) <= 0 {
+pub(crate) unsafe fn stomach_in(dungeon: &Dungeon, ui: &crate::ui::terminal::UiState, random: &mut Random, no_command: &std::sync::atomic::AtomicI32, on_starvation: impl FnOnce() -> bool) {
+    let orig_hungry = dungeon.player.hungry_state.load(Ordering::Relaxed);
+
+    if dungeon.player.food_left.load(Ordering::Relaxed) <= 0 {
         // Post-decrement comparison: check old value, then decrement.
-        let old_food = DUNGEON.player.food_left.fetch_sub(1, Ordering::Relaxed);
+        let old_food = dungeon.player.food_left.fetch_sub(1, Ordering::Relaxed);
         if old_food < -STARVETIME {
-            death(b's' as u8);
-            if crate::startup::exit_requested() {
+            if on_starvation() {
                 return;
             }
         }
@@ -204,34 +244,34 @@ pub unsafe fn stomach(random: &mut Random, no_command: &std::sync::atomic::Atomi
             return;
         }
         crate::command_dispatch::add_disabled_turns(no_command, random.rnd(8) + 4);
-        DUNGEON.player.hungry_state.store(3, Ordering::Relaxed);
+        dungeon.player.hungry_state.store(3, Ordering::Relaxed);
         if terse == 0 {
-            addmsg_str(choose_str(
+            crate::ui::output::addmsg_str_in(ui, choose_str_in(dungeon,
                 "the munchies overpower your motor capabilities.  ",
                 "you feel too weak from lack of food.  ",
             ));
         }
-        msg_str(choose_str("You freak out", "You faint"));
+        crate::ui::output::msg_str_in(ui, choose_str_in(dungeon, "You freak out", "You faint"));
     } else {
-        let oldfood = DUNGEON.player.food_left.load(Ordering::Relaxed);
-        let consumption = ring_eat(LEFT as i32, random, &DUNGEON)
-            + ring_eat(RIGHT as i32, random, &DUNGEON)
-            + 1 - DUNGEON.has_amulet() as i32;
-        DUNGEON.player.food_left.fetch_sub(consumption, Ordering::Relaxed);
-        let food_left = DUNGEON.player.food_left.load(Ordering::Relaxed);
+        let oldfood = dungeon.player.food_left.load(Ordering::Relaxed);
+        let consumption = ring_eat(LEFT as i32, random, dungeon)
+            + ring_eat(RIGHT as i32, random, dungeon)
+            + 1 - dungeon.has_amulet() as i32;
+        dungeon.player.food_left.fetch_sub(consumption, Ordering::Relaxed);
+        let food_left = dungeon.player.food_left.load(Ordering::Relaxed);
 
         if food_left < MORETIME && oldfood >= MORETIME {
-            DUNGEON.player.hungry_state.store(2, Ordering::Relaxed);
-            msg_str(choose_str(
+            dungeon.player.hungry_state.store(2, Ordering::Relaxed);
+            crate::ui::output::msg_str_in(ui, choose_str_in(dungeon,
                 "the munchies are interfering with your motor capabilites",
                 "you are starting to feel weak",
             ));
         } else if food_left < 2 * MORETIME && oldfood >= 2 * MORETIME {
-            DUNGEON.player.hungry_state.store(1, Ordering::Relaxed);
+            dungeon.player.hungry_state.store(1, Ordering::Relaxed);
             if terse != 0 {
-                msg_str(choose_str("getting the munchies", "getting hungry"));
+                crate::ui::output::msg_str_in(ui, choose_str_in(dungeon, "getting the munchies", "getting hungry"));
             } else {
-                msg_str(choose_str(
+                crate::ui::output::msg_str_in(ui, choose_str_in(dungeon,
                     "you are getting the munchies",
                     "you are starting to get hungry",
                 ));
@@ -239,33 +279,37 @@ pub unsafe fn stomach(random: &mut Random, no_command: &std::sync::atomic::Atomi
         }
     }
 
-    if DUNGEON.player.hungry_state.load(Ordering::Relaxed) != orig_hungry {
-        DUNGEON.player.remove_flag(MonsterFlags::RUN);
-        DUNGEON.command_state.running.store(false as u8, Ordering::Relaxed);
-        DUNGEON.command_state.to_death.store(false as u8, Ordering::Relaxed);
-        DUNGEON.command_state.count.store(0, Ordering::Relaxed);
+    if dungeon.player.hungry_state.load(Ordering::Relaxed) != orig_hungry {
+        dungeon.player.remove_flag(MonsterFlags::RUN);
+        dungeon.command_state.running.store(false as u8, Ordering::Relaxed);
+        dungeon.command_state.to_death.store(false as u8, Ordering::Relaxed);
+        dungeon.command_state.count.store(0, Ordering::Relaxed);
     }
 }
 
 /// come_down:
 /// Take the hero down off her acid trip.
 pub unsafe fn come_down() {
-    if !DUNGEON.player.has_flag(MonsterFlags::HALU) {
+    come_down_in(&DUNGEON, &crate::ui::terminal::UI);
+}
+
+pub(crate) unsafe fn come_down_in(dungeon: &Dungeon, ui: &crate::ui::terminal::UiState) {
+    if !dungeon.player.has_flag(MonsterFlags::HALU) {
         return;
     }
 
-    kill_daemon(Daemon::Visuals);
-    DUNGEON.player.remove_flag(MonsterFlags::HALU);
+    dungeon.scheduler.kill_daemon(Daemon::Visuals);
+    dungeon.player.remove_flag(MonsterFlags::HALU);
 
-    if DUNGEON.player.has_flag(MonsterFlags::BLIND) {
+    if dungeon.player.has_flag(MonsterFlags::BLIND) {
         return;
     }
 
     // Undo the things (objects on the level).
-    for id in crate::game::item_ids() {
-        if let Some((pos, otype)) = DUNGEON.objects.with_object(id, |o| (o.o_pos, o.o_type)) {
+    for id in dungeon.with_level(|level| level.items.clone()) {
+        if let Some((pos, otype)) = dungeon.objects.with_object(id, |o| (o.o_pos, o.o_type)) {
             if cansee(pos.y, pos.x, &DUNGEON) != 0 {
-                crate::draw::write_cell_glyph(
+                ui.write_glyph_at(
                     IVec2::new(pos.x, pos.y),
                     crate::draw::item_glyph(otype),
                 );
@@ -274,49 +318,53 @@ pub unsafe fn come_down() {
     }
 
     // Undo the monsters.
-    let seemonst = DUNGEON.player.has_flag(MonsterFlags::SEEMONST);
-    let cansee_invis = DUNGEON.player.has_flag(MonsterFlags::CANSEE);
-    for id in DUNGEON.monster_list.ids() {
-        if let Some((pos, _disguise, _oldch, flags)) = monster_view(id) {
+    let seemonst = dungeon.player.has_flag(MonsterFlags::SEEMONST);
+    let cansee_invis = dungeon.player.has_flag(MonsterFlags::CANSEE);
+    for id in dungeon.monster_list.ids() {
+        if let Some((pos, _disguise, _oldch, flags)) = monster_view(dungeon, id) {
             if cansee(pos.y, pos.x, &DUNGEON) != 0 {
                 if !flags.contains(MonsterFlags::INVIS) || cansee_invis {
-                    crate::draw::write_cell_glyph(pos, crate::draw::monster_glyph(id));
+                    ui.write_glyph_at(pos, crate::draw::monster_glyph_in(dungeon, id));
                 }
             } else if seemonst {
-                crate::draw::write_reverse_video_cell_glyph(pos, crate::draw::monster_type_glyph(id));
+                crate::draw::write_reverse_video_cell_glyph_in(ui, pos, crate::draw::monster_type_glyph_in(dungeon, id));
             }
         }
     }
-    msg_str("Everything looks SO boring now.");
+    crate::ui::output::msg_str_in(ui, "Everything looks SO boring now.");
 }
 
 /// visuals:
 /// Change the displayed characters for the hallucinating player.
 pub unsafe fn visuals(random: &mut Random, jump: &std::sync::atomic::AtomicU8) {
-    if DUNGEON.command_state.after.load(Ordering::Relaxed) == 0 || (DUNGEON.command_state.running.load(Ordering::Relaxed) != 0 && jump.load(Ordering::Relaxed) != 0) {
+    visuals_in(&DUNGEON, &crate::ui::terminal::UI, random, jump);
+}
+
+pub(crate) unsafe fn visuals_in(dungeon: &Dungeon, ui: &crate::ui::terminal::UiState, random: &mut Random, jump: &std::sync::atomic::AtomicU8) {
+    if dungeon.command_state.after.load(Ordering::Relaxed) == 0 || (dungeon.command_state.running.load(Ordering::Relaxed) != 0 && jump.load(Ordering::Relaxed) != 0) {
         return;
     }
 
     // Change the things (objects).
-    for id in crate::game::item_ids() {
-        if let Some(pos) = DUNGEON.objects.with_object(id, |o| o.o_pos) {
+    for id in dungeon.with_level(|level| level.items.clone()) {
+        if let Some(pos) = dungeon.objects.with_object(id, |o| o.o_pos) {
             if cansee(pos.y, pos.x, &DUNGEON) != 0 {
-                crate::draw::write_cell_glyph(IVec2::new(pos.x, pos.y), rnd_thing(random) as char);
+                ui.write_glyph_at(IVec2::new(pos.x, pos.y), rnd_thing(random) as char);
             }
         }
     }
 
     // Change the stairs.
-    let stairs = crate::game::stairs();
-    if !DUNGEON.seen_stairs() && cansee(stairs.y, stairs.x, &DUNGEON) != 0 {
-        crate::draw::write_cell_glyph(stairs, rnd_thing(random) as char);
+    let stairs = dungeon.stairs();
+    if !dungeon.seen_stairs() && cansee(stairs.y, stairs.x, &DUNGEON) != 0 {
+        ui.write_glyph_at(stairs, rnd_thing(random) as char);
     }
 
     // Change the monsters.
-    let seemonst = DUNGEON.player.has_flag(MonsterFlags::SEEMONST);
-    for id in DUNGEON.monster_list.ids() {
-        if let Some((pos, disguise, _oldch, _flags)) = monster_view(id) {
-            let typ = DUNGEON.monster_list
+    let seemonst = dungeon.player.has_flag(MonsterFlags::SEEMONST);
+    for id in dungeon.monster_list.ids() {
+        if let Some((pos, disguise, _oldch, _flags)) = monster_view(dungeon, id) {
+            let typ = dungeon.monster_list
                 .with(id, |t| match t {
                     Thing::Monster { data } => data.t_type,
                     Thing::Object { .. } => None,
@@ -324,12 +372,12 @@ pub unsafe fn visuals(random: &mut Random, jump: &std::sync::atomic::AtomicU8) {
                 .flatten();
             if see_monst(id, &DUNGEON) != 0 {
                 if typ == Some(MonsterType::Xeroc) && disguise != b'X' {
-                    crate::draw::write_cell_glyph(pos, rnd_thing(random) as char);
+                    ui.write_glyph_at(pos, rnd_thing(random) as char);
                 } else {
-                    crate::draw::write_cell_glyph(pos, crate::draw::hallucination_glyph(random));
+                    ui.write_glyph_at(pos, crate::draw::hallucination_glyph(random));
                 }
             } else if seemonst {
-                crate::draw::write_reverse_video_cell_glyph(pos, crate::draw::hallucination_glyph(random));
+                crate::draw::write_reverse_video_cell_glyph_in(ui, pos, crate::draw::hallucination_glyph(random));
             }
         }
     }
@@ -338,8 +386,12 @@ pub unsafe fn visuals(random: &mut Random, jump: &std::sync::atomic::AtomicU8) {
 /// land:
 /// Land from a levitation potion.
 pub unsafe fn land() {
-    DUNGEON.player.remove_flag(MonsterFlags::LEVIT);
-    msg_str(choose_str(
+    land_in(&DUNGEON, &crate::ui::terminal::UI);
+}
+
+pub(crate) unsafe fn land_in(dungeon: &Dungeon, ui: &crate::ui::terminal::UiState) {
+    dungeon.player.remove_flag(MonsterFlags::LEVIT);
+    crate::ui::output::msg_str_in(ui, choose_str_in(dungeon,
         "bummer!  You've hit the ground",
         "you float gently to the ground",
     ));
