@@ -235,7 +235,6 @@ impl Dungeon {
 
     pub fn playing(&self) -> bool { self.playing.load(Ordering::Relaxed) != 0 }
     pub fn set_playing(&self, value: bool) { self.playing.store(value as u8, Ordering::Relaxed); }
-    pub(crate) fn playing_atomic(&self) -> &AtomicU8 { &self.playing }
 
     pub fn home(&self) -> String {
         self.home.read().unwrap_or_else(|p| p.into_inner()).clone()

@@ -3,9 +3,8 @@
 use std::error::Error;
 use std::fmt;
 use std::io::{self, Write};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
-use crate::command_dispatch::do_command;
 use crate::command_line_parameter::CommandLineParameter;
 use crate::config::GameConfig;
 use crate::daemon::{start_daemon, Daemon};
@@ -19,6 +18,7 @@ use crate::save::{restore, RestoreError};
 use crate::ui::input::{read_command, readchar, wait_for};
 use crate::ui::output::{self, msg_str, status};
 use crate::ui::terminal;
+use crate::turn::{TurnLoop, TurnProgress};
 use crate::wizard::set_wizard_mode;
 use glam::IVec2;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -185,10 +185,6 @@ fn choose_seed(seed: Option<i32>) -> i32 {
 ///
 /// Initializes lamp history and inventory options, preserving restored playing state.
 pub fn main_loop_step() {
-    main_loop_step_impl(DUNGEON.playing_atomic());
-}
-
-fn main_loop_step_impl(playing: &AtomicU8) {
     DUNGEON.set_inventory_display_index(INV_CLEAR);
 
     /*
@@ -200,14 +196,16 @@ fn main_loop_step_impl(playing: &AtomicU8) {
     DUNGEON.lamp_history.set(hero_pos, roomin(hero_pos, &DUNGEON));
     start_daemon(Daemon::UiRender, 0, AFTER);
     Daemon::UiRender.run(0, &mut DUNGEON.random.lock().unwrap());
-    run_playing_loop(playing, exit_requested, || {
-        do_command(&DUNGEON, &terminal::UI, read_command)
-    });
-}
-
-fn run_playing_loop(playing: &AtomicU8, exit: impl Fn() -> bool, mut command: impl FnMut()) {
-    while playing.load(Ordering::Relaxed) != 0 && !exit() {
-        command();
+    let mut turns = TurnLoop::new(&DUNGEON, &terminal::UI, &exit_requested);
+    let mut progress = turns.advance();
+    loop {
+        progress = match progress {
+            TurnProgress::AwaitingCommand | TurnProgress::AwaitingRepeatCount => {
+                turns.submit(read_command()).expect("turn loop is waiting for input")
+            }
+            TurnProgress::ActionComplete | TurnProgress::TurnComplete => turns.advance(),
+            TurnProgress::Finished => break,
+        };
     }
 }
 
@@ -232,22 +230,6 @@ mod lifecycle_tests {
         assert!(!second.pot_info.read().unwrap()[0].oi_know);
         assert_eq!(second.monster_info.read().unwrap()[0].m_stats.level,
             control.monster_info.read().unwrap()[0].m_stats.level);
-    }
-
-    #[test]
-    fn loop_preserves_inactive_state_and_reloads_callback_updates() {
-        let playing = AtomicU8::new(0);
-        run_playing_loop(&playing, || false, || panic!("inactive game dispatched"));
-        assert_eq!(playing.load(Ordering::Relaxed), 0);
-        playing.store(1, Ordering::Relaxed);
-        let mut count = 0;
-        run_playing_loop(&playing, || false, || {
-            count += 1;
-            playing.store(0, Ordering::Relaxed);
-        });
-        assert_eq!(count, 1);
-        playing.store(1, Ordering::Relaxed);
-        run_playing_loop(&playing, || true, || panic!("exit request ignored"));
     }
 
     #[test]

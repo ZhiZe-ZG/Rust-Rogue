@@ -35,6 +35,7 @@ pub mod startup;
 pub mod state;
 pub mod structure;
 pub mod tile;
+mod turn;
 pub mod ui;
 pub mod vers;
 pub mod wizard;

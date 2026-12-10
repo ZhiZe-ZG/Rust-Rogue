@@ -4,7 +4,6 @@
 
 use crate::command::Command;
 use crate::config::GameConfig;
-use crate::daemon::{run_daemons_in, run_fuses_in};
 use crate::direction::Direction;
 use crate::draw::add_pass;
 use crate::entity::chase::{diag_ok, see_monst};
@@ -28,7 +27,7 @@ use crate::rip::total_winner;
 use crate::rnd::Random;
 use crate::save::save_game;
 use crate::startup::{quit, shell};
-use crate::ui::output::{self, addmsg_str, endmsg, msg_str, status};
+use crate::ui::output::{self, addmsg_str, endmsg, msg_str};
 use crate::wizard::{create_obj, show_map, teleport, whatis};
 use glam::IVec2;
 use std::sync::atomic::{AtomicI32, AtomicU8, Ordering};
@@ -40,10 +39,6 @@ const F_REAL: u8 = 0x10u8 as u8;
 // Weapon/armor kinds for the wizard ('^I' = CTRL-I) cheat
 const TWOSWORD: i32 = 5;
 const PLATE_MAIL: i32 = 7;
-
-// Delayed-action phases
-const BEFORE: i32 = 1;
-const AFTER: i32 = 2;
 
 /// Wizard-mode: the preprocessor conditional in the C code is replaced by a
 /// runtime check through `crate::wizard::is_wizard()`. All wizard helpers are
@@ -151,16 +146,14 @@ impl CommandState {
         self.again.store(0, Ordering::Relaxed);
     }
 
-    /// Only fresh input clears move-on mode; automatic turns retain it.
-    fn next_command(&self, automatic: bool, direction: Direction, read: impl FnOnce() -> Command) -> Command {
-        if automatic {
-            Command::Move(direction)
+    /// Running takes precedence over a queued repeat.
+    pub(crate) fn automatic_command(&self) -> Option<Command> {
+        if self.running.load(Ordering::Relaxed) != 0 || self.to_death.load(Ordering::Relaxed) != 0 {
+            Some(Command::Move(self.runch.get()))
         } else if self.count.load(Ordering::Relaxed) != 0 {
-            self.repeat_command.get()
+            Some(self.repeat_command.get())
         } else {
-            let command = read();
-            self.move_on.set(false);
-            command
+            None
         }
     }
 }
@@ -204,106 +197,8 @@ fn cstr_at(s: &str) -> String {
     s.to_owned()
 }
 
-// ─── command() ────────────────────────────────────────────────────────────────
-
-/// command:
-/// Process the user commands.
-///
-/// Uses globals: player, has_hit, running,
-/// purse, hero, jump, after,
-/// to_death, lvl_obj,
-/// terse, mlist (via moat), max_hit, mp/t_flags (via to_death),
-/// release, amulet, level, seenstairs,
-/// tr_name, inpack, food_left, equipment.
-/// Message state is owned by `crate::ui::terminal::UI`.
-/// Repeat counts and command history are owned by the supplied `CommandState`.
-/// Wizard mode is queried and updated through `crate::wizard` accessors.
-pub(crate) fn do_command(dungeon: &Dungeon, ui: &UiState, mut read_input: impl FnMut() -> Command) {
-    let command_state = &dungeon.command_state;
-    let should_stop = || !dungeon.playing()
-        || (std::ptr::eq(dungeon, &DUNGEON) && crate::startup::exit_requested());
-    let mut ntimes = initial_move_budget(dungeon.player.has_flag(MonsterFlags::HASTE));
-
-    /*
-     * Let the daemons start up
-     */
-    run_daemons_in(dungeon, ui, BEFORE, &mut dungeon.random.lock().unwrap());
-    run_fuses_in(dungeon, ui, BEFORE, &mut dungeon.random.lock().unwrap());
-    if should_stop() {
-        return;
-    }
-
-    while ntimes > 0 {
-        ntimes -= 1;
-        command_state.again.store(0, Ordering::Relaxed);
-        // Level transitions can retry this command before the AFTER daemon
-        // phase, so let the UI repaint a changed level before look/input.
-        crate::daemon::render_current_level_in(dungeon, ui, &mut dungeon.random.lock().unwrap());
-        if command_state.has_hit.load(Ordering::Relaxed) != 0 {
-            crate::draw::look_in(dungeon, ui, false as u8, &mut dungeon.random.lock().unwrap(), dungeon.see_floor_atomic(), dungeon.jump_atomic(), &command_state.firstmove, &command_state.door_stop, &command_state.runch, &dungeon.lamp_history);
-            output::endmsg_in(ui);
-            command_state.has_hit.store(false as u8, Ordering::Relaxed);
-        }
-
-        crate::draw::look_in(dungeon, ui, true as u8, &mut dungeon.random.lock().unwrap(), dungeon.see_floor_atomic(), dungeon.jump_atomic(), &command_state.firstmove, &command_state.door_stop, &command_state.runch, &dungeon.lamp_history);
-        if command_state.running.load(Ordering::Relaxed) == 0 {
-            command_state.door_stop.store(0, Ordering::Relaxed);
-        }
-        crate::daemon::render_current_level_in(dungeon, ui, &mut dungeon.random.lock().unwrap());
-        let hero = dungeon.player.pos();
-        ui.move_cursor(IVec2::new(hero.x, hero.y));
-        if !((command_state.running.load(Ordering::Relaxed) != 0 || command_state.count.load(Ordering::Relaxed) != 0) && dungeon.jump_atomic().load(Ordering::Relaxed) != 0) {
-            output::refresh_in(ui);
-        }
-        command_state.after.store(true as u8, Ordering::Relaxed);
-
-        let action = select_turn_action(dungeon, &mut read_input, || {
-            output::msg_str_in(ui, "you can move again");
-        }, || {
-            if ui.get_mpos() != 0 {
-                output::msg_str_in(ui, "");
-            }
-        });
-        if should_stop() {
-            return;
-        }
-        let pickup = match action {
-            TurnAction::Execute(command) => execute_command(dungeon, ui, command),
-            TurnAction::Cooldown => None,
-        };
-
-        if should_stop() {
-            return;
-        }
-
-        /*
-         * If he ran into something to take, let him pick it up.
-         */
-        if let Some(code) = pickup {
-            let arm_names = dungeon.arm_info.read().unwrap().clone();
-            let pot_names = dungeon.pot_info.read().unwrap().clone();
-            let ring_names = dungeon.ring_info.read().unwrap().clone();
-            let scr_names = dungeon.scr_info.read().unwrap().clone();
-            let weap_names = dungeon.weap_info.read().unwrap().clone();
-            let ws_names = dungeon.ws_info.read().unwrap().clone();
-            pick_up(code, dungeon, &dungeon.player.inpack, command_state.move_on.get(), &dungeon.player.pack_used,
-                &dungeon.player.purse, terse, true, &arm_names, &pot_names,
-                &ring_names, &scr_names, &weap_names, &ws_names);
-        }
-        if command_state.running.load(Ordering::Relaxed) == 0 {
-            command_state.door_stop.store(0, Ordering::Relaxed);
-        }
-        if command_state.after.load(Ordering::Relaxed) == 0 {
-            ntimes += 1;
-        }
-    }
-
-    run_daemons_in(dungeon, ui, AFTER, &mut dungeon.random.lock().unwrap());
-    run_fuses_in(dungeon, ui, AFTER, &mut dungeon.random.lock().unwrap());
-}
-
 /// Execute a selected command and return the tile code for any pending pickup.
-fn execute_command(dungeon: &Dungeon, ui: &UiState, mut command: Command) -> Option<u8> {
+pub(crate) fn execute_command(dungeon: &Dungeon, ui: &UiState, mut command: Command) -> Option<u8> {
     let command_state = &dungeon.command_state;
     let mut pickup = None;
     if command_state.count.load(Ordering::Relaxed) != 0 && command_state.running.load(Ordering::Relaxed) == 0 {
@@ -797,91 +692,10 @@ fn execute_command(dungeon: &Dungeon, ui: &UiState, mut command: Command) -> Opt
     pickup
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum TurnAction {
-    Execute(Command),
-    Cooldown,
-}
-
-fn select_turn_action(
-    dungeon: &Dungeon,
-    read_input: &mut impl FnMut() -> Command,
-    recovered: impl FnOnce(),
-    after_fresh_input: impl FnOnce(),
-) -> TurnAction {
-    let command_state = &dungeon.command_state;
-    dispatch_after_cooldown(
-        &command_state.no_command,
-        || {
-            dungeon.player.add_flag(MonsterFlags::RUN);
-            recovered();
-        },
-        || read_ready_command(command_state, read_input, after_fresh_input),
-    )
-}
-
-fn read_ready_command(
-    command_state: &CommandState,
-    read_input: &mut impl FnMut() -> Command,
-    after_fresh_input: impl FnOnce(),
-) -> Command {
-    let automatic = command_state.running.load(Ordering::Relaxed) != 0
-        || command_state.to_death.load(Ordering::Relaxed) != 0;
-    let fresh_input = !automatic && command_state.count.load(Ordering::Relaxed) == 0;
-    let mut command = command_state.next_command(
-        automatic,
-        command_state.runch.get(),
-        &mut *read_input,
-    );
-    if fresh_input {
-        after_fresh_input();
-    }
-
-    command_state.new_count.set(false);
-    if let Command::Digit(first_digit) = command {
-        command_state.count.store(0, Ordering::Relaxed);
-        command_state.new_count.set(true);
-        let (next_command, prefix_count) = Command::capture_count_prefix(first_digit, read_input);
-        command = next_command;
-        command_state.count.store(prefix_count, Ordering::Relaxed);
-        command_state.repeat_command.set(command);
-        if !command_state.repeat_command.get().is_repeatable() {
-            command_state.count.store(0, Ordering::Relaxed);
-        }
-    }
-
-    command
-}
-
 /// Ordinary signed arithmetic retains checked-debug / wrapping-release behavior.
 /// No callbacks or locks span this update; it is not a concurrent transaction.
 pub(crate) fn add_disabled_turns(counter: &AtomicI32, turns: i32) {
     counter.store(counter.load(Ordering::Relaxed) + turns, Ordering::Relaxed);
-}
-
-fn dispatch_after_cooldown(
-    counter: &AtomicI32,
-    recover: impl FnOnce(),
-    ready: impl FnOnce() -> Command,
-) -> TurnAction {
-    if counter.load(Ordering::Relaxed) != 0 {
-        counter.store(counter.load(Ordering::Relaxed) - 1, Ordering::Relaxed);
-        if counter.load(Ordering::Relaxed) == 0 {
-            recover();
-        }
-        // Recovery still consumes this turn, even if its callback changes state.
-        TurnAction::Cooldown
-    } else {
-        TurnAction::Execute(ready())
-    }
-}
-
-fn initial_move_budget(haste: bool) -> i32 {
-    if haste {
-        2
-    } else {
-        1
-    }
 }
 
 #[cfg(test)]
@@ -908,7 +722,7 @@ mod command_loop_tests {
         assert_eq!(first.firstmove.load(Ordering::Relaxed), 1);
         assert_eq!(stop_at_door.load(Ordering::Relaxed), 1);
     }
-    use super::{initial_move_budget, CommandState, CommandValue, TurnAction};
+    use super::{CommandState, CommandValue};
     use crate::command::Command;
     use crate::direction::Direction;
     use crate::item::arena::ThingArena;
@@ -980,118 +794,8 @@ mod command_loop_tests {
     }
 
     #[test]
-    fn cooldown_skips_input_including_recovery_and_keeps_callback_updates() {
-        use super::dispatch_after_cooldown;
-        let state = CommandState::new();
-        state.no_command.store(2, Ordering::Relaxed);
-        state.no_move.store(9, Ordering::Relaxed);
-        assert_eq!(dispatch_after_cooldown(&state.no_command,
-            || panic!("recovered too soon"), || panic!("cooldown read input")),
-            TurnAction::Cooldown);
-        assert_eq!(state.no_command.load(Ordering::Relaxed), 1);
-        assert_eq!(dispatch_after_cooldown(&state.no_command, || {
-            assert_eq!(state.no_command.load(Ordering::Relaxed), 0);
-            state.no_command.store(4, Ordering::Relaxed);
-        }, || panic!("recovery turn read input")), TurnAction::Cooldown);
-        assert_eq!(state.no_command.load(Ordering::Relaxed), 4);
-        assert_eq!(state.no_move.load(Ordering::Relaxed), 9);
-        state.no_command.store(0, Ordering::Relaxed);
-        assert_eq!(dispatch_after_cooldown(&state.no_command,
-            || panic!("zero must not recover"), || Command::Inventory),
-            TurnAction::Execute(Command::Inventory));
-        state.no_command.store(-1, Ordering::Relaxed);
-        assert_eq!(dispatch_after_cooldown(&state.no_command,
-            || panic!("negative must not recover"), || panic!("negative cooldown read input")),
-            TurnAction::Cooldown);
-        assert_eq!(state.no_command.load(Ordering::Relaxed), -2);
-    }
-
-    #[test]
-    fn interleaved_movement_rest_and_cooldown_match_isolated_turns() {
-        use super::{do_command, Dungeon, UiState};
-        use glam::IVec2;
-
-        fn prepared(seed: i32) -> Dungeon {
-            let dungeon = Dungeon::new_game(seed);
-            dungeon.monster_list.clear();
-            dungeon.monster_map.clear();
-            dungeon.player.set_pos(IVec2::new(10, 10));
-            dungeon.player.set_room(None);
-            dungeon.with_level_mut(|level| {
-                for x in 9..=13 {
-                    level.map.set(IVec2::new(x, 10), crate::tile::Tile::Floor);
-                    let index = 10 * crate::config::GameConfig::LEVEL_WIDTH + x as usize;
-                    level.flags.real[index] = true;
-                    level.flags.passage[index] = false;
-                }
-            });
-            dungeon
-        }
-
-        let first = prepared(111);
-        let second = prepared(222);
-        let control = prepared(111);
-        let first_ui = UiState::new();
-        let second_ui = UiState::new();
-        let control_ui = UiState::new();
-        let mut other_turns = 0;
-        let mut play_other = || {
-            do_command(&second, &second_ui, || Command::Rest);
-            other_turns += 1;
-        };
-
-        for command in [Command::Move(Direction::East), Command::Rest, Command::Move(Direction::East)] {
-            do_command(&first, &first_ui, || command);
-            play_other();
-            do_command(&control, &control_ui, || command);
-        }
-        for dungeon in [&first, &control] {
-            dungeon.command_state.no_command.store(1, Ordering::Relaxed);
-            dungeon.player.remove_flag(super::MonsterFlags::RUN);
-        }
-        do_command(&first, &first_ui, || panic!("cooldown consumed input"));
-        play_other();
-        do_command(&control, &control_ui, || panic!("cooldown consumed input"));
-
-        assert_eq!(first.player.pos(), IVec2::new(12, 10));
-        assert_eq!(first.player.pos(), control.player.pos());
-        assert_eq!(second.player.pos(), IVec2::new(10, 10));
-        assert_eq!(other_turns, 4);
-        assert_eq!(first.player.food_left.load(Ordering::Relaxed), control.player.food_left.load(Ordering::Relaxed));
-        assert_eq!(first.command_state.last_comm.get(), control.command_state.last_comm.get());
-        assert!(first.player.has_flag(super::MonsterFlags::RUN));
-        assert_eq!(first.random.lock().unwrap().rnd(1000), control.random.lock().unwrap().rnd(1000));
-    }
-
-    #[test]
-    fn select_turn_action_recovers_only_the_supplied_player() {
-        use super::{select_turn_action, Dungeon, MonsterFlags};
-
-        let dungeon = Dungeon::empty();
-        let other = Dungeon::empty();
-        dungeon.player.remove_flag(MonsterFlags::RUN);
-        other.player.remove_flag(MonsterFlags::RUN);
-        dungeon.command_state.no_command.store(2, Ordering::Relaxed);
-        other.command_state.no_command.store(27, Ordering::Relaxed);
-        let mut read = || panic!("cooldown read input");
-        assert_eq!(
-            select_turn_action(&dungeon, &mut read, || panic!("recovered too soon"), || {}),
-            TurnAction::Cooldown,
-        );
-        assert!(!dungeon.player.has_flag(MonsterFlags::RUN));
-        let mut recovered = false;
-        assert_eq!(
-            select_turn_action(&dungeon, &mut read, || recovered = true, || {}),
-            TurnAction::Cooldown,
-        );
-        assert!(recovered && dungeon.player.has_flag(MonsterFlags::RUN));
-        assert!(!other.player.has_flag(MonsterFlags::RUN));
-        assert_eq!(other.command_state.no_command.load(Ordering::Relaxed), 27);
-    }
-
-    #[test]
     fn counter_arithmetic_retains_profile_overflow_behavior() {
-        use super::{add_disabled_turns, dispatch_after_cooldown};
+        use super::add_disabled_turns;
         let state = CommandState::new();
         state.no_command.store(i32::MAX, Ordering::Relaxed);
         let addition = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1104,34 +808,21 @@ mod command_loop_tests {
             assert!(addition.is_ok());
             assert_eq!(state.no_command.load(Ordering::Relaxed), i32::MIN);
         }
-        state.no_command.store(i32::MIN, Ordering::Relaxed);
-        let subtraction = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            dispatch_after_cooldown(&state.no_command,
-                || panic!("must not recover"), || panic!("must not read"));
-        }));
-        if cfg!(debug_assertions) {
-            assert!(subtraction.is_err());
-            assert_eq!(state.no_command.load(Ordering::Relaxed), i32::MIN);
-        } else {
-            assert!(subtraction.is_ok());
-            assert_eq!(state.no_command.load(Ordering::Relaxed), i32::MAX);
-        }
+
     }
 
     #[test]
     fn owned_run_direction_drives_automatic_commands_without_changing_history() {
         let state = CommandState::new();
         let other = CommandState::new();
-        let running = std::sync::atomic::AtomicU8::new(0);
         let after = std::sync::atomic::AtomicU8::new(1);
         state.last_dir.set(Direction::West);
         state.run_command.set(Command::Run(Direction::East));
         for direction in [Direction::North, Direction::SouthWest, Direction::None] {
-            crate::entity::player::do_run(direction, &running, &after, &state.runch);
-            assert_eq!(running.load(Ordering::Relaxed), 1);
+            crate::entity::player::do_run(direction, &state.running, &after, &state.runch);
+            assert_eq!(state.running.load(Ordering::Relaxed), 1);
             assert_eq!(after.load(Ordering::Relaxed), 0);
-            assert_eq!(state.next_command(true, state.runch.get(), || panic!("automatic run read input")),
-                Command::Move(direction));
+            assert_eq!(state.automatic_command(), Some(Command::Move(direction)));
         }
         state.door_stop.store(1, Ordering::Relaxed);
         assert_eq!(other.door_stop.load(Ordering::Relaxed), 0);
@@ -1139,25 +830,6 @@ mod command_loop_tests {
         assert_eq!(state.last_dir.get(), Direction::West);
         assert_eq!(state.run_command.get(), Command::Run(Direction::East));
         assert!(state.runch.0.try_lock().is_ok());
-    }
-
-    #[test]
-    fn move_on_survives_automatic_and_repeat_input_but_not_fresh_input() {
-        let state = CommandState::new();
-        let other = CommandState::new();
-        state.move_on.set(true);
-        state.repeat_command.set(Command::Move(Direction::East));
-        state.count.store(3, Ordering::Relaxed);
-        assert_eq!(state.next_command(false, Direction::None, || panic!("repeat must not read")),
-            Command::Move(Direction::East));
-        assert!(state.move_on.get());
-        assert_eq!(state.next_command(true, Direction::North, || panic!("run must not read")),
-            Command::Move(Direction::North));
-        assert!(state.move_on.get());
-        assert!(!other.move_on.get());
-        state.count.store(0, Ordering::Relaxed);
-        assert_eq!(state.next_command(false, Direction::None, || Command::Rest), Command::Rest);
-        assert!(!state.move_on.get());
     }
 
     #[test]
@@ -1247,12 +919,6 @@ mod command_loop_tests {
         assert_eq!(state.count.fetch_sub(1, Ordering::Relaxed), 7);
         assert_eq!(state.count.load(Ordering::Relaxed), 6);
         assert_eq!(state.repeat_command.get(), Command::Search);
-    }
-
-    #[test]
-    fn haste_adds_one_move_to_the_initial_budget() {
-        assert_eq!(initial_move_budget(false), 1);
-        assert_eq!(initial_move_budget(true), 2);
     }
 }
 

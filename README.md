@@ -27,6 +27,10 @@ cargo test --all-targets -- --test-threads=1
 
 The CLI is defined in [src/command_line_parameter.rs](src/command_line_parameter.rs) using `clap`. The old `-d` and `-s` startup modes are not defined by the current CLI. Gameplay expects an interactive terminal; the rendering grid is 80 × 24.
 
+## Turn loop
+
+[The turn loop](src/turn.rs) requests typed commands and repeat-count digits from the caller. It keeps the current action budget across input waits and yields after each automatic action. The terminal and scripted tests use the same driver. Prompts inside individual commands, such as choosing a throw direction or item, still use the existing blocking input path.
+
 ## Rust global variable inventory
 
 This repository still has a number of process-wide Rust globals and singleton owners. They are the current refactor targets if the goal is to move away from legacy C-style global state and make state ownership more explicit.
