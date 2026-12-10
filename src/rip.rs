@@ -130,8 +130,7 @@ pub fn score(amount: i32, flags: i32, monst: u8) {
 
     let mut sc2 = None;
     {
-        // SAFETY: getuid takes no arguments and returns the real user ID.
-        let uid = unsafe { libc::getuid() } as u32;
+        let uid = crate::process::real_user_id();
         let mut insert_at = top_ten.len();
 
         for (idx, entry) in top_ten.iter().enumerate() {

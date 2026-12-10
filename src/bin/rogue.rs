@@ -3,6 +3,7 @@
 //! Parses `std::env::args()` with clap and hands the result to
 //! [`rogue_rust::startup::rogue_main`], so the game can be built and run with
 //! `cargo` alone — no C source, headers, or autotools.
+#![forbid(unsafe_code)]
 
 use clap::Parser;
 use rogue_rust::command_line_parameter::CommandLineParameter;

@@ -3,6 +3,8 @@
 //! The crate mirrors the module layout of the original C sources: each module
 //! is a direct port of the corresponding `.c` file and preserves its C ABI
 //! wherever the legacy engine still depends on it.
+#![deny(unsafe_code)]
+
 pub mod colors;
 pub mod command_line_parameter;
 pub mod command;
@@ -23,6 +25,8 @@ pub mod level;
 pub mod machdep;
 pub mod misc;
 pub mod options;
+#[allow(unsafe_code)]
+mod process;
 pub mod rip;
 pub mod rnd;
 pub mod save;

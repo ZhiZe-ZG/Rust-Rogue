@@ -110,23 +110,7 @@ pub fn open_score(slot: &mut Option<File>, path: &Path, enabled: bool) {
 /// setup:
 /// Get starting setup for all games.
 pub fn setup() {
-    #[cfg(unix)]
-    for signal in [
-        libc::SIGHUP,
-        libc::SIGQUIT,
-        libc::SIGILL,
-        libc::SIGTRAP,
-        libc::SIGABRT,
-        libc::SIGFPE,
-        libc::SIGBUS,
-        libc::SIGSEGV,
-        libc::SIGSYS,
-        libc::SIGTERM,
-    ] {
-        // SAFETY: Each signal is a platform constant and SIG_DFL is a valid disposition.
-        unsafe { libc::signal(signal, libc::SIG_DFL) };
-    }
-
+    crate::process::reset_game_signals();
     terminal::UI.raw();
 }
 

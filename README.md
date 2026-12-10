@@ -202,4 +202,4 @@ The `playing`, `home`, `file_name`, and `release` fields remain live saved value
 
 Score recording is no longer suppressed by wizard-mode use. The former score-suppression field is omitted from new snapshots; its presence in older saves is ignored during deserialization.
 
-Actor and item references use arena handles or explicit reference variants. The remaining `unsafe` blocks wrap OS calls for signal dispositions, user identity, and privilege changes. The engine still has gameplay paths coupled to the default terminal session.
+Actor and item references use arena handles or explicit reference variants. The library denies `unsafe` code outside [src/process.rs](src/process.rs), which wraps OS calls for signal dispositions, user identity, and privilege changes. The engine still has gameplay paths coupled to the default terminal session.

@@ -131,41 +131,6 @@ fn suspend_terminal() {
     let _ = std::io::stdout().flush();
 }
 
-// ─── Privilege handling ───────────────────────────────────────────────────────
-
-fn drop_privileges() -> Result<(), StartupError> {
-    #[cfg(unix)]
-    // SAFETY: The calls take scalar IDs, using the process’s real IDs or the
-    // documented sentinel for an unchanged ID. Errors are checked immediately.
-    unsafe {
-        let real_gid = libc::getgid();
-        let real_uid = libc::getuid();
-
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        let group_error = libc::setresgid((-1i32) as libc::gid_t, real_gid, real_gid) != 0;
-        #[cfg(not(any(target_os = "linux", target_os = "android")))]
-        let group_error = libc::setregid(real_gid, real_gid) != 0;
-        if group_error {
-            return Err(StartupError::PrivilegeDrop {
-                operation: "drop setgid privileges",
-                source: io::Error::last_os_error(),
-            });
-        }
-
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        let user_error = libc::setresuid((-1i32) as libc::uid_t, real_uid, real_uid) != 0;
-        #[cfg(not(any(target_os = "linux", target_os = "android")))]
-        let user_error = libc::setreuid(real_uid, real_uid) != 0;
-        if user_error {
-            return Err(StartupError::PrivilegeDrop {
-                operation: "drop setuid privileges",
-                source: io::Error::last_os_error(),
-            });
-        }
-    }
-    Ok(())
-}
-
 // ─── Startup helpers ──────────────────────────────────────────────────────────
 
 /// Read and apply the `ROGUEOPTS` environment variable, if it is set.
@@ -399,7 +364,10 @@ fn run_startup(parameter: CommandLineParameter) -> Result<i32, StartupError> {
     DUNGEON.seed_game(choose_seed(seed_arg));
 
     DUNGEON.open_score(std::path::Path::new(SCOREFILE), SCOREFILE_ENABLED);
-    drop_privileges()?;
+    crate::process::drop_privileges().map_err(|error| StartupError::PrivilegeDrop {
+        operation: error.operation,
+        source: error.source,
+    })?;
     install_signal_handlers().map_err(StartupError::SignalHandlers)?;
 
     init_check();

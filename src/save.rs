@@ -291,12 +291,7 @@ fn restore_with_dungeon(file: &str, dungeon: &crate::dungeon::Dungeon) -> Result
 
 /// Handles signal-triggered autosave by reopening the current save file and delegating to save_file.
 pub fn auto_save() -> io::Result<()> {
-    #[cfg(unix)]
-    for signal in 0..32 {
-        // SAFETY: SIG_IGN is a valid disposition. Unsupported signals are
-        // rejected by the OS, as before.
-        unsafe { libc::signal(signal, libc::SIG_IGN) };
-    }
+    crate::process::ignore_signals_for_autosave();
     auto_save_with_filename(crate::dungeon::DUNGEON.file_name_storage())
 }
 
