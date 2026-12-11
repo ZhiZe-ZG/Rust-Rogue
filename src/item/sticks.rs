@@ -5,13 +5,12 @@ use crate::command::Command;
 use crate::direction::Direction;
 use crate::entity::monsters::{save, save_throw_id};
 use crate::entity::player::ObjectFlags;
-use crate::dungeon::Dungeon;
+use crate::dungeon::{Dungeon, RunEnd};
 use crate::game::globals::{MonsterInfo, ObjInfo};
 use crate::item::arena::{ThingArena, ThingId};
 use crate::item::item_type::{ItemFilter, ItemType};
 use crate::item::pack::get_item_id;
 use crate::item::weapons::{do_motion, hit_monster};
-use crate::rip::death;
 use crate::rnd::Random;
 use crate::ui::output;
 use crate::ui::output::msg_str;
@@ -352,7 +351,9 @@ pub fn fire_bolt(
     if hit_hero && ce_coord(pos, hero) != 0 {
         if save(VS_MAGIC, random, dungeon) == 0 {
             if (dungeon.player.stats().hit_points - random.roll(6, 6)) <= 0 {
-                death('b' as u8);
+                dungeon.end_run(RunEnd::Death(b'b'));
+                let _ = dungeon.objects.remove(bolt);
+                return;
             }
             msg_str("the bolt hits");
         } else {

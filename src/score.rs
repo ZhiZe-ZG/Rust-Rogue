@@ -6,7 +6,7 @@ use crate::game::globals::NUMSCORES;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 
-const MAXSTR: usize = 1024;
+pub(crate) const MAXSTR: usize = 1024;
 const SCORELINE_LEN: usize = 100;
 
 /// A single scoreboard entry.

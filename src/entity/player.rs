@@ -23,7 +23,7 @@ use crate::item::weapons::{fall, init_weapon};
 use crate::dungeon::Dungeon;
 use crate::machdep::flush_type;
 use crate::misc::spread;
-use crate::rip::death;
+use crate::dungeon::RunEnd;
 use crate::rnd::Random;
 use crate::tile::{TrapHit, TrapType};
 use crate::ui::output::msg_str;
@@ -847,18 +847,9 @@ fn be_trapped_in(
     }
 
     if hit == TrapHit::Kill {
-        if !std::ptr::eq(dungeon, &crate::dungeon::DUNGEON) {
-            dungeon.set_playing(false);
-            return trap;
-        }
-        death(if trap == TrapType::Arrow {
-            b'a' as u8
-        } else {
-            b'd' as u8
-        });
-        if crate::startup::exit_requested() {
-            return trap;
-        }
+        let cause = if trap == TrapType::Arrow { b'a' } else { b'd' };
+        dungeon.end_run(RunEnd::Death(cause));
+        return trap;
     }
 
     if std::ptr::eq(ui, &crate::ui::terminal::UI) {

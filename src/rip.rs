@@ -4,17 +4,13 @@
 use std::io::Write;
 use std::sync::atomic::Ordering;
 
-use crate::game::globals::{monster_info, ALLSCORE, NUMSCORES, NUMNAME};
+use crate::game::globals::monster_info;
 use crate::item::arena::with_object;
 use crate::item::item_type::ItemType;
 use crate::item::things::inv_name_id;
-use crate::machdep::lock_sc;
-use crate::score::{rd_score, wr_score, Score};
 use crate::ui::input::wait_for;
 use crate::ui::output;
 use glam::IVec2;
-
-const MAXSTR: usize = 1024;
 
 pub const RIP_ART: &[&str] = &[
     "                       __________\n",
@@ -105,140 +101,15 @@ pub fn death_monst() -> u8 {
     POSS[idx]
 }
 
-pub fn score(amount: i32, flags: i32, monst: u8) {
-    let mut top_ten = Vec::with_capacity(NUMSCORES as usize);
-    for _ in 0..NUMSCORES as usize {
-        top_ten.push(Score {
-            sc_uid: 0,
-            sc_score: 0,
-            sc_flags: 0,
-            sc_monster: 0,
-            sc_name: [0; MAXSTR],
-            sc_level: 0,
-            sc_time: 0,
-        });
-    }
-
-    if flags >= 0 || crate::wizard::is_wizard() {
-        // Keep the legacy interactive flow behavior close to the C version without
-        // requiring the full curses backend to be reimplemented in Rust here.
-        crate::ui::terminal::UI.write_text_at(IVec2::new(0, 23), "[Press return to continue]");
-        output::refresh();
-    }
-
-    DUNGEON.with_score_file(|file| rd_score(file, top_ten.as_mut_slice()));
-
-    let mut sc2 = None;
-    {
-        let uid = crate::process::real_user_id();
-        let mut insert_at = top_ten.len();
-
-        for (idx, entry) in top_ten.iter().enumerate() {
-            if amount > entry.sc_score {
-                insert_at = idx;
-                break;
-            }
-            if ALLSCORE == 0 && flags != 2 && entry.sc_uid == uid && entry.sc_flags != 2 {
-                insert_at = top_ten.len();
-                break;
-            }
-        }
-
-        if insert_at < top_ten.len() {
-            if flags != 2 && ALLSCORE == 0 {
-                let mut candidate = insert_at;
-                while candidate < top_ten.len() {
-                    if top_ten[candidate].sc_uid == uid && top_ten[candidate].sc_flags != 2 {
-                        break;
-                    }
-                    candidate += 1;
-                }
-                if candidate >= top_ten.len() {
-                    candidate = top_ten.len() - 1;
-                }
-                sc2 = Some(candidate);
-            } else {
-                sc2 = Some(top_ten.len() - 1);
-            }
-
-            let mut slot = top_ten.len() - 1;
-            while slot > insert_at {
-                top_ten[slot] = top_ten[slot - 1].clone();
-                slot -= 1;
-            }
-
-            let mut name = crate::dungeon::DUNGEON.whoami();
-            if name.len() >= MAXSTR {
-                name.truncate(MAXSTR - 1);
-            }
-            let bytes = name.as_bytes();
-            let entry = &mut top_ten[insert_at];
-            entry.sc_score = amount;
-            entry.sc_flags = flags as u32;
-            entry.sc_level = if flags == 2 {
-                crate::dungeon::max_depth()
-            } else {
-                crate::game::current_depth()
-            };
-            entry.sc_monster = monst as u16;
-            entry.sc_uid = uid;
-            for (idx, byte) in bytes.iter().enumerate() {
-                entry.sc_name[idx] = *byte as u8;
-            }
-            entry.sc_name[bytes.len()] = 0;
-            if let Some(pos) = sc2 {
-                if pos < top_ten.len() {
-                    let current = &top_ten[pos];
-                    let _ = current;
-                }
-            }
-        }
-    }
-
-    let mode = if ALLSCORE != 0 { "Scores" } else { "Rogueists" };
-    println!("Top {} {}:", NUMNAME, mode);
-    println!("   Score Name");
-
-    for (idx, entry) in top_ten.iter().enumerate() {
-        if entry.sc_score != 0 {
-            let reason = match entry.sc_flags {
-                0 => "killed",
-                1 => "quit",
-                2 => "A total winner",
-                3 => "killed with Amulet",
-                _ => "killed",
-            };
-            let name = scal_name(&entry.sc_name);
-            print!(
-                "{:2} {:5} {}: {} on level {}",
-                idx as i32 + 1,
-                entry.sc_score,
-                name,
-                reason,
-                entry.sc_level,
-            );
-            if entry.sc_flags == 0 || entry.sc_flags == 3 {
-                let killer = killname(entry.sc_monster as u8, true);
-                print!(" by {}", killer);
-            }
-            println!(".");
-        } else {
-            break;
-        }
-    }
-
-    if sc2.is_some() {
-        if let Some(_lock) = lock_sc() {
-            DUNGEON.with_score_file(|file| wr_score(file, top_ten.as_slice()));
-        }
-    }
-}
+pub use crate::startup::score;
 
 pub fn death(monst: u8) {
+    DUNGEON.end_run(crate::dungeon::RunEnd::Death(monst));
+}
+
+pub(crate) fn show_death(monst: u8) {
     let killer = killname(monst, false);
     let show_tombstone = DUNGEON.tombstone();
-    let penalty = DUNGEON.player.purse.load(Ordering::Relaxed) / 10;
-    DUNGEON.player.purse.fetch_sub(penalty, Ordering::Relaxed);
     crate::ui::terminal::UI.clear();
 
     render_death(monst, &killer, show_tombstone);
@@ -247,7 +118,6 @@ pub fn death(monst: u8) {
     print!("[Press return to continue]");
     let _ = std::io::stdout().flush();
     wait_for('\n');
-    crate::startup::request_exit(0);
 }
 
 fn render_death(monst: u8, killer: &str, show_tombstone: bool) {
@@ -330,6 +200,10 @@ fn render_death(monst: u8, killer: &str, show_tombstone: bool) {
 }
 
 pub fn total_winner() {
+    DUNGEON.end_run(crate::dungeon::RunEnd::Victory);
+}
+
+pub(crate) fn show_victory() {
     let lines = [
         "                                                               \n",
         "  @   @               @   @           @          @@@  @     @  \n",
@@ -395,7 +269,6 @@ pub fn total_winner() {
     crate::ui::terminal::UI.write_text(&summary);
     output::refresh();
     score(DUNGEON.player.purse.load(Ordering::Relaxed), 2, b' ' as u8);
-    crate::startup::request_exit(0);
 }
 
 /// Returns the Rust-owned tombstone artwork used by the death screen.
@@ -415,7 +288,7 @@ pub fn rogue_rip_line(index: usize) -> &'static str {
 
 /// Interpret a NUL-terminated fixed-width scoreboard name buffer as a Rust
 /// string (the legacy `sc_name` field).
-fn scal_name(buf: &[u8]) -> String {
+pub(crate) fn scal_name(buf: &[u8]) -> String {
     let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
     String::from_utf8_lossy(&buf[..end]).into_owned()
 }

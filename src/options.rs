@@ -365,6 +365,9 @@ pub fn read_line(initial: &str) -> Option<String> {
     let mut c: i32;
     loop {
         c = readchar();
+        if crate::startup::exit_requested() {
+            return None;
+        }
         if c == '\n' as i32 || c == '\r' as i32 || c == ESCAPE {
             break;
         }

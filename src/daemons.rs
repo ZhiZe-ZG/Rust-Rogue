@@ -222,7 +222,7 @@ pub(crate) fn nohaste_in(dungeon: &Dungeon, ui: &crate::ui::terminal::UiState) {
 pub fn stomach(random: &mut Random, no_command: &std::sync::atomic::AtomicI32) {
     stomach_in(&DUNGEON, &crate::ui::terminal::UI, random, no_command, || {
         death(b's');
-        crate::startup::exit_requested()
+        !DUNGEON.playing()
     });
 }
 

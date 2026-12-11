@@ -37,7 +37,7 @@ use crate::item::things::inv_name_id;
 use crate::item::weapons::{fall, fallpos};
 use crate::machdep::flush_type;
 use crate::misc::choose_str;
-use crate::rip::death;
+use crate::dungeon::RunEnd;
 use crate::ui::output::{addmsg_str, endmsg, msg_str};
 use glam::IVec2;
 
@@ -343,10 +343,8 @@ pub fn attack(
         has_hit.store(false as u8, Ordering::Relaxed);
 
         if dungeon.player.stats().hit_points <= 0 {
-            death(mon.typ.map_or(0, |m| m.glyph()));
-            if crate::startup::exit_requested() {
-                return 0;
-            }
+            dungeon.end_run(RunEnd::Death(mon.typ.map_or(0, |m| m.glyph())));
+            return 0;
         } else if kamikaze.load(Ordering::Relaxed) == 0 {
             let damage_dealt = oldhp - dungeon.player.stats().hit_points;
             if damage_dealt > max_hit.load(Ordering::Relaxed) {
@@ -378,10 +376,8 @@ pub fn attack(
                     endmsg();
                 }, || random.rnd(2) + 2);
                 if frozen_to_death {
-                    death(b'h' as u8);
-                    if crate::startup::exit_requested() {
-                        return 0;
-                    }
+                    dungeon.end_run(RunEnd::Death(b'h' as u8));
+                    return 0;
                 }
             } else if mtype == Some(MonsterType::Rattlesnake) {
                 // Rattlesnake: poisonous bite
@@ -413,10 +409,8 @@ pub fn attack(
                     let fewer;
                     if mtype == Some(MonsterType::Wraith) {
                         if dungeon.player.stats().experience == 0 {
-                            death(b'W' as u8);
-                            if crate::startup::exit_requested() {
-                                return 0;
-                            }
+                            dungeon.end_run(RunEnd::Death(b'W' as u8));
+                            return 0;
                         }
                         dungeon.player.with_stats_mut(|pstats| {
                             pstats.level -= 1;
@@ -444,10 +438,8 @@ pub fn attack(
                             }
                         });
                         if dead {
-                            death(mtype.map_or(0, |m| m.glyph()));
-                            if crate::startup::exit_requested() {
-                                return 0;
-                            }
+                            dungeon.end_run(RunEnd::Death(mtype.map_or(0, |m| m.glyph())));
+                            return 0;
                         }
                     }
                     msg_str("you suddenly feel weaker");
@@ -468,10 +460,8 @@ pub fn attack(
                 }
                 dungeon.player.with_stats_mut(|stats| stats.hit_points -= 1);
                 if dungeon.player.stats().hit_points <= 0 {
-                    death(b'F' as u8);
-                    if crate::startup::exit_requested() {
-                        return 0;
-                    }
+                    dungeon.end_run(RunEnd::Death(b'F' as u8));
+                    return 0;
                 }
             } else if mtype == Some(MonsterType::Leprechaun) {
                 // Leprechaun: steals gold
@@ -557,10 +547,8 @@ pub fn attack(
         if mon.typ == Some(MonsterType::VenusFlytrap) {
             dungeon.player.with_stats_mut(|stats| stats.hit_points -= vf_hit.load(Ordering::Relaxed));
             if dungeon.player.stats().hit_points <= 0 {
-                death(mon.typ.map_or(0, |m| m.glyph()));
-                if crate::startup::exit_requested() {
-                    return 0;
-                }
+                dungeon.end_run(RunEnd::Death(mon.typ.map_or(0, |m| m.glyph())));
+                return 0;
             }
         }
         miss(Some(&mname), None, false as u8, random, to_death);

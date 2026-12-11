@@ -370,7 +370,7 @@ fn snapshot_monster(dungeon: &Dungeon, id: MonsterId, level_items: &[ThingId]) -
 // ─── Save ────────────────────────────────────────────────────────────────────
 
 /// Builds the full [`GameSnapshot`] from the supplied dungeon and UI.
-fn build_snapshot(dungeon: &Dungeon, ui: &UiState) -> GameSnapshot {
+pub(crate) fn build_snapshot(dungeon: &Dungeon, ui: &UiState) -> GameSnapshot {
     use crate::game::globals::*;
 
     // Player actor snapshot (without its pack, which is captured separately).
@@ -528,9 +528,9 @@ fn build_snapshot(dungeon: &Dungeon, ui: &UiState) -> GameSnapshot {
         hungry_state: dungeon.player.hungry_state.load(Ordering::Relaxed),
         inpack: dungeon.player.inpack.load(Ordering::Relaxed),
         inv_type: dungeon.inventory_display_index(),
-        max_level: crate::dungeon::max_depth(),
+        max_level: dungeon.max_depth(),
         mpos: ui.get_mpos(),
-        no_food: crate::dungeon::no_food(),
+        no_food: dungeon.no_food(),
         a_class: a_class.to_vec(),
         count: dungeon.command_state.count.load(Ordering::Relaxed),
         repeat_command: Some(dungeon.command_state.repeat_command.get()),
@@ -578,9 +578,12 @@ pub fn rs_save_file(out: &mut dyn Write) -> std::io::Result<()> {
 }
 
 pub(crate) fn save_dungeon(out: &mut dyn Write, dungeon: &Dungeon, ui: &UiState) -> std::io::Result<()> {
-    let snapshot = build_snapshot(dungeon, ui);
+    write_snapshot(out, &build_snapshot(dungeon, ui))
+}
+
+pub(crate) fn write_snapshot(out: &mut dyn Write, snapshot: &GameSnapshot) -> std::io::Result<()> {
     let pretty = ron::ser::PrettyConfig::default();
-    let text = ron::ser::to_string_pretty(&snapshot, pretty)
+    let text = ron::ser::to_string_pretty(snapshot, pretty)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     out.write_all(text.as_bytes())?;
     Ok(())
@@ -594,12 +597,15 @@ pub fn rs_restore_file(input: &mut dyn Read) -> std::io::Result<()> {
 }
 
 pub(crate) fn restore_dungeon(input: &mut dyn Read, dungeon: &Dungeon, ui: &UiState) -> std::io::Result<()> {
+    apply_snapshot(dungeon, ui, read_snapshot(input)?);
+    Ok(())
+}
+
+pub(crate) fn read_snapshot(input: &mut dyn Read) -> std::io::Result<GameSnapshot> {
     let mut text = String::new();
     input.read_to_string(&mut text)?;
-    let snapshot: GameSnapshot = ron::de::from_str(&text)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    apply_snapshot(dungeon, ui, snapshot);
-    Ok(())
+    ron::de::from_str(&text)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
 }
 
 /// Resolve an `Option<usize>` pack index against the rebuilt pack handles,
@@ -615,10 +621,11 @@ fn resolve_static_str<'a>(value: &str, table: &'a [&'a str]) -> &'a str {
 }
 
 /// Applies a restored [`GameSnapshot`] to the supplied dungeon and UI.
-fn apply_snapshot(dungeon: &Dungeon, ui: &UiState, s: GameSnapshot) {
+pub(crate) fn apply_snapshot(dungeon: &Dungeon, ui: &UiState, s: GameSnapshot) {
     use crate::game::globals::*;
 
     dungeon.visibility_generation.store(u64::MAX, Ordering::Relaxed);
+    dungeon.clear_run_end();
 
     // ── boolean/char flags ──────────────────────────────────────────────
     dungeon.command_state.after.store(s.after as u8, Ordering::Relaxed);
@@ -712,9 +719,9 @@ fn apply_snapshot(dungeon: &Dungeon, ui: &UiState, s: GameSnapshot) {
     dungeon.player.hungry_state.store(s.hungry_state, Ordering::Relaxed);
     dungeon.player.inpack.store(s.inpack, Ordering::Relaxed);
     dungeon.set_inventory_display_index(s.inv_type);
-    crate::dungeon::set_max_depth(s.max_level);
+    dungeon.set_max_depth(s.max_level);
     ui.set_mpos(s.mpos);
-    crate::dungeon::set_no_food(s.no_food);
+    dungeon.set_no_food(s.no_food);
     // Legacy a_class and e_levels cannot override the fixed game rules.
     dungeon.command_state.count.store(s.count, Ordering::Relaxed);
     dungeon.command_state.repeat_command.set(s.repeat_command.unwrap_or(Command::UnknownKey));
@@ -757,6 +764,13 @@ fn apply_snapshot(dungeon: &Dungeon, ui: &UiState, s: GameSnapshot) {
     dungeon.scheduler.restore(&s.daemons);
 
     // ── level ───────────────────────────────────────────────────────────
+    dungeon.clear_items();
+    for item in dungeon.player.pack() {
+        dungeon.objects.remove(item);
+    }
+    for monster in dungeon.monster_list.ids() {
+        crate::entity::player::free_pack_id(monster, dungeon);
+    }
     dungeon.monster_list.clear();
     dungeon.monster_map.clear();
 

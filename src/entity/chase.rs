@@ -239,6 +239,9 @@ pub fn runners(
                 ws_info, see_floor, max_stats) == -1 {
                 continue;
             }
+            if !dungeon.playing() {
+                return;
+            }
             let m = Mon::get(id, dungeon).unwrap_or(m);
             let hero = hero_pos(dungeon);
             if m.has(MonsterFlags::FLY) && dist(hero.y, hero.x, m.pos.y, m.pos.x) >= 3 {
@@ -247,6 +250,9 @@ pub fn runners(
                     fight_flush, e_levels, monsters, inpack, last_pick, pack_used,
                     inv_describe, arm_info, pot_info, ring_info, scr_info, weap_info,
                     ws_info, see_floor, max_stats);
+                if !dungeon.playing() {
+                    return;
+                }
             }
             let m = Mon::get(id, dungeon).unwrap_or(m);
             if wastarget && !coord_eq(orig_pos, m.pos) {
@@ -784,9 +790,6 @@ pub fn roomin(cp: IVec2, dungeon: &Dungeon) -> Option<usize> {
     }
 
     msg_str(&format!("in some bizarre place ({}, {})", cp.y, cp.x));
-    if MASTER {
-        std::process::abort();
-    }
     None
 }
 

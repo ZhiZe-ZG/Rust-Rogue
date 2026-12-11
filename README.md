@@ -33,6 +33,8 @@ The CLI is defined in [src/command_line_parameter.rs](src/command_line_parameter
 
 Turn preparation calculates visibility and captures map updates before the terminal applies them. Applying a captured map view requires neither the dungeon nor its random generator. Legacy command messages and pagination continue through the terminal adapter.
 
+Save, shell escape, and quit pause the turn while the terminal application handles them. A cancelled or failed save resumes the current turn. The application publishes complete `ROGUE-RON 1` files and validates a restore before applying it to the target session. Death and victory return an outcome to the application, which owns the scoreboard file and terminal shutdown.
+
 ## Rust global variable inventory
 
 This repository still has a number of process-wide Rust globals and singleton owners. They are the current refactor targets if the goal is to move away from legacy C-style global state and make state ownership more explicit.
@@ -69,7 +71,6 @@ Callers outside these modules still obtain dependencies from the singleton owner
 - `fight_flush`, `jump`, `passgo`, `see_floor`, and `tombstone`: five separately owned atomic options, defaulting to `0`, `0`, `0`, `1`, and `1`. Public boolean getters/setters expose their values; gameplay and option callbacks receive individual shared atomic references and load them at the original consumption points, including after callbacks. There is no aggregate option context or whole-turn boolean cache.
 - `command_state.firstmove`: an atomic flag initially `0`, set by a non-blind `RunPrefix` and cleared at the original `do_move()` entry boundary. Running/drawing reads it live; it is not a freshly initialized per-turn local.
 - `lamp_history`: the small `LampHistory` owner for the paired previous position and optional room. `get()` returns a matching copied pair and `set()` replaces both under a short, poison-recovering lock. Drawing erases with no history guard held, then updates only when the hero position changed. Movement reads history after relevant callbacks, not once at movement entry.
-- `score_file`: an open-once `Mutex<Option<File>>` initialized at startup. Score readers/writers receive `&mut File` explicitly in short I/O closures. The owner lock is released before output, input, or score-lock waiting; the handle is never serialized. Existing score-file permissions, disabled behavior, and lock ordering are preserved.
 - `player`: the hero actor and its equipment, defined by `Player` in [src/game/player.rs](src/game/player.rs).
 - `Player` also owns the atomic `purse`, `food_left`, `hungry_state`, and `quiet` counters, plus a separately locked `max_stats` snapshot. Maximum-stat locks are held only for short reads/updates, never across input or gameplay callbacks. Item/entity dependencies remain individual shared atomic or lock references; save field names and initial values are unchanged.
 - Player inventory accounting is also owned by `Player`: atomic `inpack` preserves the legacy capacity rules (grouped missile stacks count as one), and mutex-protected `pack_used` allocates inventory letters. These are separate explicit dependencies, with no bitmap lock retained across callbacks. They are not derived from pack length, which would change stack behavior; existing snapshot fields remain unchanged.

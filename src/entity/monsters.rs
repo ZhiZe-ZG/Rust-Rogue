@@ -369,14 +369,9 @@ pub fn wake_monster(
     dungeon: &Dungeon,
     monsters: &std::sync::RwLock<[MonsterInfo; 26]>,
 ) -> Option<MonsterId> {
-    let monster = wake_monster_in(y, x, random, dungeon, monsters, |message| {
+    wake_monster_in(y, x, random, dungeon, monsters, |message| {
         msg_str(&message);
-    });
-    if monster.is_none() {
-        crate::ui::output::flush_now();
-        std::process::abort();
-    }
-    monster
+    })
 }
 
 pub(crate) fn wake_monster_in(

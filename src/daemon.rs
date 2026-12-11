@@ -79,13 +79,8 @@ impl Daemon {
             Daemon::Rollwand => crate::daemons::rollwand_in(dungeon, random),
             Daemon::Doctor => crate::daemons::doctor_in(dungeon, random),
             Daemon::Stomach => crate::daemons::stomach_in(dungeon, ui, random, &dungeon.command_state.no_command, || {
-                if std::ptr::eq(dungeon, &DUNGEON) {
-                    crate::rip::death(b's');
-                    crate::startup::exit_requested()
-                } else {
-                    dungeon.set_playing(false);
-                    true
-                }
+                dungeon.end_run(crate::dungeon::RunEnd::Death(b's'));
+                true
             }),
             Daemon::Runners => crate::entity::chase::runners(
                 random,
@@ -357,7 +352,11 @@ pub fn do_daemons(flag: i32, random: &mut Random) {
 }
 
 pub(crate) fn run_daemons_in(dungeon: &Dungeon, ui: &UiState, flag: i32, random: &mut Random) {
-    dungeon.scheduler.run_daemons_with(flag, |f, arg| f.run_in(dungeon, ui, arg, random));
+    dungeon.scheduler.run_daemons_with(flag, |f, arg| {
+        if dungeon.playing() {
+            f.run_in(dungeon, ui, arg, random);
+        }
+    });
 }
 
 /// Light a fuse: inserts `func` with a countdown of `time` turns.
@@ -382,7 +381,13 @@ pub fn do_fuses(flag: i32, random: &mut Random) {
 }
 
 pub(crate) fn run_fuses_in(dungeon: &Dungeon, ui: &UiState, flag: i32, random: &mut Random) {
-    dungeon.scheduler.run_fuses_with(flag, |f, arg| f.run_in(dungeon, ui, arg, random));
+    if dungeon.playing() {
+        dungeon.scheduler.run_fuses_with(flag, |f, arg| {
+            if dungeon.playing() {
+                f.run_in(dungeon, ui, arg, random);
+            }
+        });
+    }
 }
 
 #[cfg(test)]

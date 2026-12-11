@@ -6,7 +6,7 @@ use crate::command::Command;
 use crate::command_dispatch::{execute_command, CommandResult};
 use crate::daemon::{run_daemons_in, run_fuses_in};
 use crate::direction::{Direction, DirectionChoice};
-use crate::dungeon::Dungeon;
+use crate::dungeon::{Dungeon, RunEnd};
 use crate::entity::player::MonsterFlags;
 use crate::game::globals::terse;
 use crate::item::arena::ThingId;
@@ -26,11 +26,29 @@ pub(crate) enum TurnProgress {
     AwaitingThrowDirection,
     AwaitingThrowItem,
     ShowThrowInventory,
+    AwaitingApplication(ApplicationRequest),
+    RunEnded(RunEnd),
     /// A command or cooldown was processed. This turn still has actions left.
     ActionComplete,
     /// The after-turn effects have run. The next advance starts a new turn.
     TurnComplete,
     Finished,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ApplicationRequest {
+    Save,
+    Shell,
+    Quit,
+}
+
+pub(crate) enum ApplicationResult {
+    SaveCompleted { filename: String },
+    SaveCancelled,
+    SaveFailed,
+    ShellReturned,
+    QuitConfirmed,
+    QuitCancelled,
 }
 
 pub(crate) enum ThrowDirectionInput {
@@ -62,6 +80,10 @@ enum TurnPhase {
     ThrowItem {
         remaining: u8,
         choice: DirectionChoice,
+    },
+    Application {
+        remaining: u8,
+        request: ApplicationRequest,
     },
     Finished,
 }
@@ -111,6 +133,7 @@ impl<'a> TurnLoop<'a> {
             TurnPhase::Waiting { count, .. } => return awaiting_input(count),
             TurnPhase::ThrowDirection { .. } => return TurnProgress::AwaitingThrowDirection,
             TurnPhase::ThrowItem { .. } => return TurnProgress::AwaitingThrowItem,
+            TurnPhase::Application { request, .. } => return TurnProgress::AwaitingApplication(request),
             TurnPhase::Finished => return TurnProgress::Finished,
         } - 1;
 
@@ -141,6 +164,41 @@ impl<'a> TurnLoop<'a> {
             return None;
         };
         Some(self.accept_command(remaining, count, command, count.is_none()))
+    }
+
+    pub(crate) fn save_snapshot(&self) -> Option<crate::state::GameSnapshot> {
+        if matches!(self.phase, TurnPhase::Application { request: ApplicationRequest::Save, .. }) {
+            Some(crate::state::build_snapshot(self.dungeon, self.ui))
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn resume_application(&mut self, result: ApplicationResult) -> Option<TurnProgress> {
+        use ApplicationResult::*;
+        let TurnPhase::Application { remaining, request } = self.phase else {
+            return None;
+        };
+        if self.should_stop() {
+            return Some(self.finish());
+        }
+        let progress = match (request, result) {
+            (ApplicationRequest::Save, SaveCompleted { filename }) => {
+                self.dungeon.set_file_name(filename);
+                self.finish()
+            }
+            (ApplicationRequest::Quit, QuitConfirmed) => self.finish(),
+            (ApplicationRequest::Quit, QuitCancelled) => {
+                let state = &self.dungeon.command_state;
+                state.count.store(0, Ordering::Relaxed);
+                state.to_death.store(0, Ordering::Relaxed);
+                self.complete_action(remaining, None)
+            }
+            (ApplicationRequest::Save, SaveCancelled | SaveFailed)
+            | (ApplicationRequest::Shell, ShellReturned) => self.complete_action(remaining, None),
+            _ => return None,
+        };
+        Some(progress)
     }
 
     pub(crate) fn submit_throw_direction(
@@ -239,6 +297,9 @@ impl<'a> TurnLoop<'a> {
         }
         match execute_command(self.dungeon, self.ui, command) {
             CommandResult::Complete { pickup } => self.complete_action(remaining, pickup),
+            CommandResult::Save => self.request_application(remaining, ApplicationRequest::Save),
+            CommandResult::Shell => self.request_application(remaining, ApplicationRequest::Shell),
+            CommandResult::Quit => self.request_application(remaining, ApplicationRequest::Quit),
             CommandResult::Throw => {
                 if let Some(direction) = state.repeated_direction() {
                     self.begin_throw_item(remaining, direction)
@@ -247,6 +308,11 @@ impl<'a> TurnLoop<'a> {
                 }
             }
         }
+    }
+
+    fn request_application(&mut self, remaining: u8, request: ApplicationRequest) -> TurnProgress {
+        self.phase = TurnPhase::Application { remaining, request };
+        TurnProgress::AwaitingApplication(request)
     }
 
     fn prompt_for_throw_direction(&mut self, remaining: u8) -> TurnProgress {
@@ -408,7 +474,10 @@ impl<'a> TurnLoop<'a> {
 
     fn finish(&mut self) -> TurnProgress {
         self.phase = TurnPhase::Finished;
-        TurnProgress::Finished
+        match self.dungeon.take_run_end() {
+            Some(end) => TurnProgress::RunEnded(end),
+            None => TurnProgress::Finished,
+        }
     }
 }
 
@@ -756,6 +825,71 @@ mod tests {
             dungeon.random.lock().unwrap().rnd(1000),
             control.random.lock().unwrap().rnd(1000)
         );
+    }
+
+    #[test]
+    fn save_waits_for_application_and_failure_preserves_the_turn() {
+        let dungeon = prepared(12345);
+        dungeon.set_file_name("current.save".to_owned());
+        let ui = UiState::new();
+        dungeon.scheduler.fuse(Daemon::Nohaste, 0, 3, AFTER);
+        let mut turns = TurnLoop::new(&dungeon, &ui, &|| false);
+
+        assert_eq!(turns.advance(), AwaitingCommand);
+        assert_eq!(turns.submit(Command::Save), Some(AwaitingApplication(ApplicationRequest::Save)));
+        assert_eq!(turns.advance(), AwaitingApplication(ApplicationRequest::Save));
+        assert!(turns.submit(Command::Rest).is_none());
+        assert!(turns.resume_application(ApplicationResult::ShellReturned).is_none());
+        assert_eq!(turns.save_snapshot().unwrap().file_name, "current.save");
+        assert_eq!(turns.resume_application(ApplicationResult::SaveFailed), Some(ActionComplete));
+        assert_eq!(dungeon.file_name(), "current.save");
+        assert_eq!(fuse_time(&dungeon, AFTER, Daemon::Nohaste), 3);
+        assert_eq!(turns.advance(), AwaitingCommand);
+        assert_eq!(turns.submit(Command::Rest), Some(TurnComplete));
+        assert_eq!(fuse_time(&dungeon, AFTER, Daemon::Nohaste), 2);
+
+        assert_eq!(turns.advance(), AwaitingCommand);
+        assert_eq!(turns.submit(Command::Save), Some(AwaitingApplication(ApplicationRequest::Save)));
+        let result = ApplicationResult::SaveCompleted { filename: "new.save".to_owned() };
+        assert_eq!(turns.resume_application(result), Some(Finished));
+        assert_eq!(dungeon.file_name(), "new.save");
+        assert_eq!(fuse_time(&dungeon, AFTER, Daemon::Nohaste), 2);
+    }
+
+    #[test]
+    fn starvation_finishes_only_the_affected_run() {
+        let dungeon = prepared(52);
+        let other = prepared(53);
+        let ui = UiState::new();
+        dungeon.player.purse.store(100, Ordering::Relaxed);
+        dungeon.player.food_left.store(-1000, Ordering::Relaxed);
+        let mut turns = TurnLoop::new(&dungeon, &ui, &|| false);
+
+        let first = turns.advance();
+        let end = if first == AwaitingCommand {
+            turns.submit(Command::Rest).unwrap()
+        } else {
+            first
+        };
+        assert_eq!(end, RunEnded(RunEnd::Death(b's')));
+        assert_eq!(turns.advance(), Finished);
+        assert_eq!(dungeon.player.purse.load(Ordering::Relaxed), 90);
+        assert!(other.playing());
+        assert!(other.take_run_end().is_none());
+    }
+
+    #[test]
+    fn ascending_with_the_amulet_yields_victory_to_the_application() {
+        let dungeon = prepared(51);
+        let ui = UiState::new();
+        let hero = dungeon.player.pos();
+        dungeon.set_current_depth(1);
+        dungeon.set_amulet(true);
+        dungeon.with_level_mut(|level| level.map.set(hero, Tile::Stairs));
+        let mut turns = TurnLoop::new(&dungeon, &ui, &|| false);
+        assert_eq!(turns.advance(), AwaitingCommand);
+        assert_eq!(turns.submit(Command::Ascend), Some(RunEnded(RunEnd::Victory)));
+        assert_eq!(turns.advance(), Finished);
     }
 
     #[test]

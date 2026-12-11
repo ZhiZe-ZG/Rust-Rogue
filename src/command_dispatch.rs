@@ -23,10 +23,7 @@ use crate::dungeon::{Dungeon, DUNGEON};
 use crate::ui::terminal::UiState;
 use crate::misc::{eat, get_dir};
 use crate::options::read_line;
-use crate::rip::total_winner;
 use crate::rnd::Random;
-use crate::save::save_game;
-use crate::startup::{quit, shell};
 use crate::ui::output::{self, addmsg_str, endmsg, msg_str};
 use crate::wizard::{create_obj, show_map, teleport, whatis};
 use glam::IVec2;
@@ -207,6 +204,9 @@ fn cstr_at(s: &str) -> String {
 pub(crate) enum CommandResult {
     Complete { pickup: Option<u8> },
     Throw,
+    Save,
+    Shell,
+    Quit,
 }
 
 /// Execute a selected command, or return a prompt-driven action to the turn loop.
@@ -271,7 +271,10 @@ pub(crate) fn execute_command(dungeon: &Dungeon, ui: &UiState, mut command: Comm
                     output::endmsg_in(ui);
                 }
             }
-            Command::Shell => shell(),
+            Command::Shell => {
+                command_state.after.store(0, Ordering::Relaxed);
+                return CommandResult::Shell;
+            }
             Command::Move(direction) => {
                 let movement_delta = direction.delta();
                 pickup = do_move_in(
@@ -367,7 +370,7 @@ pub(crate) fn execute_command(dungeon: &Dungeon, ui: &UiState, mut command: Comm
             }
             Command::Quit => {
                 command_state.after.store(false as u8, Ordering::Relaxed);
-                quit(true);
+                return CommandResult::Quit;
             }
             Command::Inventory => {
                 command_state.after.store(false as u8, Ordering::Relaxed);
@@ -436,7 +439,7 @@ pub(crate) fn execute_command(dungeon: &Dungeon, ui: &UiState, mut command: Comm
             }
             Command::Ascend => {
                 command_state.after.store(false as u8, Ordering::Relaxed);
-                u_level();
+                ascend(dungeon, ui);
             }
             Command::Help => {
                 command_state.after.store(false as u8, Ordering::Relaxed);
@@ -481,7 +484,7 @@ pub(crate) fn execute_command(dungeon: &Dungeon, ui: &UiState, mut command: Comm
             }
             Command::Save => {
                 command_state.after.store(false as u8, Ordering::Relaxed);
-                save_game();
+                return CommandResult::Save;
             }
             Command::Rest => {
                 // Rest command
@@ -1049,28 +1052,28 @@ pub fn d_level() {
 /// He wants to go up a level.
 ///
 /// Uses globals: hero, places (via chat), amulet, level.
-pub fn u_level() {
-    if levit_check() != 0 {
+fn ascend(dungeon: &Dungeon, ui: &UiState) {
+    if dungeon.player.has_flag(MonsterFlags::LEVIT) {
+        output::msg_str_in(ui, "You can't.  You're floating off the ground!");
         return;
     }
-    let hero = hero_pos();
-    if crate::game::tile_at(hero.y, hero.x) == crate::tile::Tile::Stairs {
-        if DUNGEON.has_amulet() {
-            crate::game::set_current_depth(crate::game::current_depth() - 1);
-            if crate::game::current_depth() == 0 {
-                total_winner();
-                if crate::startup::exit_requested() {
-                    return;
-                }
-            }
-            DUNGEON.new_level();
-            msg_str("you feel a wrenching sensation in your gut");
-        } else {
-            msg_str("your way is magically blocked");
-        }
-    } else {
-        msg_str("I see no way up");
+    let hero = dungeon.player.pos();
+    if dungeon.with_level(|level| level.tile_at(hero.y as usize, hero.x as usize)) != crate::tile::Tile::Stairs {
+        output::msg_str_in(ui, "I see no way up");
+        return;
     }
+    if !dungeon.has_amulet() {
+        output::msg_str_in(ui, "your way is magically blocked");
+        return;
+    }
+    let depth = dungeon.current_depth() - 1;
+    dungeon.set_current_depth(depth);
+    if depth == 0 {
+        dungeon.end_run(crate::dungeon::RunEnd::Victory);
+        return;
+    }
+    dungeon.new_level();
+    output::msg_str_in(ui, "you feel a wrenching sensation in your gut");
 }
 
 /// levit_check:

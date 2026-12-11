@@ -1,19 +1,22 @@
-//! Game save, restore, and shell-escape handling.
+//! Save-file handling for the terminal application.
 //!
 //! Ported from `src/c/save.c` to Rust. Save/restore files are read and written
 //! with the Rust standard library (`std::fs`, `std::io`) rather than C stdio.
 use crate::machdep::setup;
 use crate::options::read_line;
 use crate::startup::{main_loop_step, request_exit};
-use crate::state::{restore_dungeon, rs_save_file};
-use crate::ui::input::{self, readchar};
+use crate::state::{apply_snapshot, build_snapshot, read_snapshot, write_snapshot, GameSnapshot};
+use crate::ui::input::readchar;
 use crate::ui::output::{self, msg_str};
-use crate::ui::terminal;
 use std::error::Error;
 use std::fmt;
-use std::fs::File;
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::sync::RwLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::dungeon::{Dungeon, DUNGEON};
+use crate::turn::ApplicationResult;
+use crate::ui::terminal::{UiState, UI};
 
 use std::path::{Path, PathBuf};
 
@@ -87,226 +90,231 @@ impl Error for RestoreError {
 
 use crate::game::globals::master_mode_enabled;
 
-/// Checks the restored player state and reports whether the saved game is already dead.
-fn commit_restore_path(dungeon: &crate::dungeon::Dungeon, file_name: &str) -> Result<(), RestoreError> {
-    if dungeon.player.stats().hit_points <= 0 {
-        return Err(RestoreError::DeadPlayer { path: PathBuf::from(file_name) });
-    }
-    dungeon.set_file_name(file_name.to_owned());
-    Ok(())
-}
-
-/// Implements the interactive save command flow and then delegates the actual write to save_file.
+/// Compatibility entry point for the default terminal session.
 pub fn save_game() {
-    save_game_with_filename(crate::dungeon::DUNGEON.file_name_storage());
+    let snapshot = build_snapshot(&DUNGEON, &UI);
+    if let ApplicationResult::SaveCompleted { filename } = prompt_save(snapshot) {
+        DUNGEON.set_file_name(filename);
+        request_exit(0);
+    }
 }
 
-fn copied_filename(storage: &RwLock<String>) -> String {
-    storage.read().unwrap_or_else(|p| p.into_inner()).clone()
-}
-
-fn save_game_with_filename(filename: &RwLock<String>) {
-    let mut c: i32;
-    let mut buf: String;
-
-    crate::ui::terminal::UI.set_mpos(0);
-
-    'over: loop {
-        if !copied_filename(filename).is_empty() {
-            loop {
-                msg_str(&format!(
-                    "save file ({})? ",
-                    copied_filename(filename)
-                ));
-                c = readchar();
-                crate::ui::terminal::UI.set_mpos(0);
-                if c == ESCAPE {
-                    msg_str("");
-                    return;
+/// Ask for a destination, then report the outcome to the turn driver.
+pub(crate) fn prompt_save(mut snapshot: GameSnapshot) -> ApplicationResult {
+    let default = &snapshot.file_name;
+    UI.set_mpos(0);
+    'destination: loop {
+        let filename = if !default.is_empty() {
+            match confirm(&format!("save file ({default})? "), "please answer Y or N") {
+                Some(true) => {
+                    UI.write_text("Yes\n");
+                    output::refresh();
+                    Some(default.clone())
                 }
-                if c == 'n' as i32 || c == 'N' as i32 || c == 'y' as i32 || c == 'Y' as i32 {
-                    break;
-                }
-                msg_str("please answer Y or N");
-            }
-
-            if c == 'y' as i32 || c == 'Y' as i32 {
-                crate::ui::terminal::UI.write_text("Yes\n");
-                output::refresh();
-                buf = copied_filename(filename);
-            } else {
-                buf = String::new();
+                Some(false) => None,
+                None => return ApplicationResult::SaveCancelled,
             }
         } else {
-            buf = String::new();
-        }
-
-        loop {
-            if buf.is_empty() {
-                crate::ui::terminal::UI.set_mpos(0);
+            None
+        };
+        let filename = match filename {
+            Some(filename) => filename,
+            None => loop {
+                UI.set_mpos(0);
                 msg_str("file name: ");
                 match read_line("") {
+                    Some(filename) if filename.is_empty() => continue,
+                    Some(filename) => break filename,
                     None => {
                         msg_str("");
-                        return;
+                        return ApplicationResult::SaveCancelled;
                     }
-                    Some(text) => buf = text,
                 }
-                crate::ui::terminal::UI.set_mpos(0);
-            }
+            },
+        };
+        UI.set_mpos(0);
 
-            if Path::new(&buf).exists() {
-                loop {
-                    msg_str("File exists.  Do you wish to overwrite it?");
-                    crate::ui::terminal::UI.set_mpos(0);
-                    c = readchar();
-                    if c == ESCAPE {
-                        msg_str("");
-                        return;
-                    }
-                    if c == 'y' as i32 || c == 'Y' as i32 {
-                        break;
-                    }
-                    if c == 'n' as i32 || c == 'N' as i32 {
-                        continue 'over;
-                    }
-                    msg_str("Please answer Y or N");
-                }
-                msg_str(&format!("file name: {}", buf));
-                if let Err(error) = std::fs::remove_file(&buf) {
-                    msg_str(&format!("could not remove save file: {error}"));
-                    continue 'over;
-                }
+        let path = Path::new(&filename);
+        let overwrite = match fs::symlink_metadata(path) {
+            Ok(_) => match confirm(
+                "File exists.  Do you wish to overwrite it?",
+                "Please answer Y or N",
+            ) {
+                Some(true) => true,
+                Some(false) => continue 'destination,
+                None => return ApplicationResult::SaveCancelled,
+            },
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(error) => {
+                msg_str(&format!("could not save game: {error}"));
+                return ApplicationResult::SaveFailed;
             }
+        };
+        snapshot.file_name = filename.clone();
+        snapshot.mpos = UI.get_mpos();
+        snapshot.huh = UI.huh_string();
+        snapshot.prbuf = UI.prbuf();
+        return match persist_snapshot(path, &snapshot, overwrite) {
+            Ok(()) => ApplicationResult::SaveCompleted { filename },
+            Err(error) => {
+                msg_str(&format!("could not save game: {error}"));
+                output::flush_now();
+                ApplicationResult::SaveFailed
+            }
+        };
+    }
+}
 
-            *filename.write().unwrap_or_else(|p| p.into_inner()) = buf.clone();
-            let path = PathBuf::from(&buf);
-            match File::create(&path) {
-                Ok(mut savef) => match save_file_at(&mut savef, &path) {
-                    Ok(()) => request_exit(0),
-                    Err(error) => {
-                        terminal::UI.raw();
-                        msg_str(&format!("could not save game: {error}"));
-                        buf = String::new();
-                    }
-                },
-                Err(err) => {
-                    msg_str(&format!("error {}", err));
-                    buf = String::new();
-                }
+fn confirm(prompt: &str, retry: &str) -> Option<bool> {
+    loop {
+        msg_str(prompt);
+        let ch = readchar();
+        UI.set_mpos(0);
+        match ch {
+            ESCAPE | -1 => {
+                msg_str("");
+                return None;
+            }
+            ch if ch == i32::from(b'y') || ch == i32::from(b'Y') => return Some(true),
+            ch if ch == i32::from(b'n') || ch == i32::from(b'N') => return Some(false),
+            _ => {
+                msg_str(retry);
+                UI.set_mpos(0);
             }
         }
     }
 }
 
-/// Writes the RON save-file header and hands off the actual save payload to the
-/// state serializer.
+/// Writes the existing header and snapshot to a file opened by the caller.
 pub fn save_file(savef: &mut File) -> io::Result<()> {
-    let path = PathBuf::from(crate::dungeon::DUNGEON.file_name());
-    save_file_at(savef, &path)
+    write_save_data(savef, &build_snapshot(&DUNGEON, &UI))?;
+    savef.set_permissions(read_only_save_permissions())
 }
 
-fn save_file_at(savef: &mut File, path: &Path) -> io::Result<()> {
-    let _ = std::io::stdout().write_all(b"\n");
-    output::flush_now();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(
-        path,
-        std::fs::Permissions::from_mode(0o400),
-    )?;
-
-    write_save_data(savef)
-}
-
-fn write_save_data(savef: &mut dyn Write) -> io::Result<()> {
+fn write_save_data(savef: &mut dyn Write, snapshot: &GameSnapshot) -> io::Result<()> {
     savef.write_all(RON_MAGIC)?;
-    rs_save_file(savef)?;
+    write_snapshot(savef, snapshot)?;
     savef.flush()
 }
 
-/// Restores a saved game from disk, rebuilds runtime state, and resumes the main game loop.
-///
-/// Save files are RON documents preceded by a short [`RON_MAGIC`] header line.
-pub fn restore(file: &str) -> Result<(), RestoreError> {
-    restore_with_dungeon(file, &crate::dungeon::DUNGEON)
+#[cfg(unix)]
+fn read_only_save_permissions() -> fs::Permissions {
+    use std::os::unix::fs::PermissionsExt;
+    fs::Permissions::from_mode(0o400)
 }
 
-fn resolve_restore_filename(file: &str, default: &RwLock<String>) -> String {
-    if file == "-r" { copied_filename(default) } else { file.to_owned() }
-}
+/// Publish a complete save from the same directory. Exclusive creation keeps
+/// unconfirmed destinations intact, including files created after the prompt.
+fn persist_snapshot(path: &Path, snapshot: &GameSnapshot, overwrite: bool) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
 
-fn restore_with_dungeon(file: &str, dungeon: &crate::dungeon::Dungeon) -> Result<(), RestoreError> {
-    let mut magic = [0u8; 12];
-
-    // The caller passes a file argument (typically "-r").
-    let file_name = resolve_restore_filename(file, dungeon.file_name_storage());
-
-    let path = PathBuf::from(&file_name);
-    let mut inf = File::open(&path).map_err(|source| RestoreError::Open {
-        path: path.clone(),
-        source,
-    })?;
-
-    inf.read_exact(&mut magic[..RON_MAGIC.len()])
-        .map_err(|source| RestoreError::ReadHeader {
-            path: path.clone(),
-            source,
-        })?;
-    if magic[..RON_MAGIC.len()] != *RON_MAGIC {
-        return Err(RestoreError::InvalidHeader { path });
+    static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
+    if path.file_name().is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "missing save filename",
+        ));
     }
-
-    setup();
-    if let Err(source) = restore_dungeon(&mut inf, dungeon, &crate::ui::terminal::UI) {
-        output::flush_now();
-        return Err(RestoreError::ReadState {
-            path: path.clone(),
-            source,
-        });
-    }
-
-    if master_mode_enabled == 0 || dungeon.wizard_mode() == 0 {
-        if let Err(source) = std::fs::remove_file(&path) {
-            output::flush_now();
-            return Err(RestoreError::RemoveFile {
-                path: path.clone(),
-                source,
-            });
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let (temporary, mut file) = loop {
+        let sequence = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
+        let temporary = parent.join(format!(".rogue-save-{}-{sequence}", std::process::id()));
+        if temporary == path {
+            continue;
         }
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temporary)
+        {
+            Ok(file) => break (temporary, file),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    };
+
+    let result = (|| {
+        write_save_data(&mut file, snapshot)?;
+        file.set_permissions(read_only_save_permissions())?;
+        file.sync_all()?;
+        drop(file);
+        if overwrite {
+            fs::rename(&temporary, path)
+        } else {
+            fs::hard_link(&temporary, path)
+        }
+    })();
+    // Once the destination is published, failure to clean up the extra name
+    // does not invalidate the save.
+    if !overwrite || result.is_err() {
+        let _ = fs::remove_file(temporary);
     }
+    result
+}
 
-    crate::ui::terminal::UI.set_mpos(0);
-
-    if let Err(error) = commit_restore_path(dungeon, &file_name) {
-        output::flush_now();
-        return Err(error);
-    }
-
-    // Seed metadata is restored by the snapshot; leave the live RNG stream
-    // untouched rather than replacing it with a process-id seed.
-    msg_str(&format!("file name: {}", file_name));
+/// Restores the default terminal session and resumes its application loop.
+pub fn restore(file: &str) -> Result<(), RestoreError> {
+    restore_into(file, &DUNGEON, &UI)?;
+    setup();
+    msg_str(&format!("file name: {}", DUNGEON.file_name()));
     main_loop_step();
     Ok(())
 }
 
-/// Handles signal-triggered autosave by reopening the current save file and delegating to save_file.
-pub fn auto_save() -> io::Result<()> {
-    crate::process::ignore_signals_for_autosave();
-    auto_save_with_filename(crate::dungeon::DUNGEON.file_name_storage())
+pub(crate) fn restore_into(
+    file: &str,
+    dungeon: &Dungeon,
+    ui: &UiState,
+) -> Result<(), RestoreError> {
+    let file_name = if file == "-r" {
+        dungeon.file_name()
+    } else {
+        file.to_owned()
+    };
+    let path = PathBuf::from(&file_name);
+    let mut source = File::open(&path).map_err(|source| RestoreError::Open {
+        path: path.clone(),
+        source,
+    })?;
+
+    let mut magic = [0u8; RON_MAGIC.len()];
+    source
+        .read_exact(&mut magic)
+        .map_err(|source| RestoreError::ReadHeader {
+            path: path.clone(),
+            source,
+        })?;
+    if magic != RON_MAGIC {
+        return Err(RestoreError::InvalidHeader { path });
+    }
+
+    let mut snapshot = read_snapshot(&mut source).map_err(|source| RestoreError::ReadState {
+        path: path.clone(),
+        source,
+    })?;
+    if snapshot.player.t_stats.hit_points <= 0 {
+        return Err(RestoreError::DeadPlayer { path });
+    }
+    if master_mode_enabled == 0 || snapshot.wizard == 0 {
+        fs::remove_file(&path).map_err(|source| RestoreError::RemoveFile {
+            path: path.clone(),
+            source,
+        })?;
+    }
+    snapshot.file_name = file_name;
+    apply_snapshot(dungeon, ui, snapshot);
+    ui.set_mpos(0);
+    Ok(())
 }
 
-fn auto_save_with_filename(filename: &RwLock<String>) -> io::Result<()> {
-    // One immutable path for create, remove, retry, and permission updates.
-    let file_name = copied_filename(filename);
-    if !file_name.is_empty() {
-        let save_result = match File::create(&file_name) {
-            Ok(mut savef) => save_file_at(&mut savef, Path::new(&file_name)),
-            Err(create_error) => match std::fs::remove_file(&file_name) {
-                Ok(()) => File::create(&file_name).and_then(|mut savef| save_file_at(&mut savef, Path::new(&file_name))),
-                Err(_) => Err(create_error),
-            },
-        };
-        save_result?;
+/// Writes the default session to its current filename for callers that autosave.
+pub fn auto_save() -> io::Result<()> {
+    let filename = DUNGEON.file_name();
+    if !filename.is_empty() {
+        let mut snapshot = build_snapshot(&DUNGEON, &UI);
+        snapshot.file_name = filename.clone();
+        persist_snapshot(Path::new(&filename), &snapshot, true)?;
     }
     request_exit(0);
     Ok(())
@@ -314,26 +322,7 @@ fn auto_save_with_filename(filename: &RwLock<String>) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn restore_path_resolution_and_commit_preserve_ordering() {
-        use super::*;
-        let dungeon = crate::dungeon::Dungeon::empty();
-        dungeon.set_file_name("default.save".to_owned());
-        assert_eq!(resolve_restore_filename("-r", dungeon.file_name_storage()), "default.save");
-        assert_eq!(resolve_restore_filename("selected.save", dungeon.file_name_storage()), "selected.save");
-        let copied = copied_filename(dungeon.file_name_storage());
-        dungeon.set_file_name("saved-metadata.save".to_owned());
-        assert_eq!(copied, "default.save");
-        dungeon.player.with_stats_mut(|stats| stats.hit_points = 0);
-        assert!(commit_restore_path(&dungeon, "selected.save").is_err());
-        assert_eq!(dungeon.file_name(), "saved-metadata.save");
-        dungeon.player.with_stats_mut(|stats| stats.hit_points = 1);
-        commit_restore_path(&dungeon, "selected.save").unwrap();
-        assert_eq!(dungeon.file_name(), "selected.save");
-    }
-    use super::{restore, write_save_data, RestoreError};
-    use std::io::{self, Write};
-    use std::path::PathBuf;
+    use super::*;
 
     struct FailingWriter;
 
@@ -356,7 +345,8 @@ mod tests {
         let path = test_path("missing-save");
         let _ = std::fs::remove_file(&path);
 
-        let error = restore(path.to_str().unwrap()).unwrap_err();
+        let error =
+            restore_into(path.to_str().unwrap(), &Dungeon::empty(), &UiState::new()).unwrap_err();
         assert!(matches!(error, RestoreError::Open { .. }));
         assert!(error.to_string().contains(&path.display().to_string()));
     }
@@ -366,7 +356,8 @@ mod tests {
         let path = test_path("truncated-save");
         std::fs::write(&path, []).unwrap();
 
-        let error = restore(path.to_str().unwrap()).unwrap_err();
+        let error =
+            restore_into(path.to_str().unwrap(), &Dungeon::empty(), &UiState::new()).unwrap_err();
         assert!(matches!(error, RestoreError::ReadHeader { .. }));
         std::fs::remove_file(path).unwrap();
     }
@@ -376,14 +367,104 @@ mod tests {
         let path = test_path("invalid-save");
         std::fs::write(&path, b"INVALID HEADER\n").unwrap();
 
-        let error = restore(path.to_str().unwrap()).unwrap_err();
+        let error =
+            restore_into(path.to_str().unwrap(), &Dungeon::empty(), &UiState::new()).unwrap_err();
         assert!(matches!(error, RestoreError::InvalidHeader { .. }));
         std::fs::remove_file(path).unwrap();
     }
 
     #[test]
     fn save_returns_writer_errors() {
-        let error = write_save_data(&mut FailingWriter).unwrap_err();
+        let error = write_save_data(
+            &mut FailingWriter,
+            &build_snapshot(&Dungeon::empty(), &UiState::new()),
+        )
+        .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+    }
+
+    #[test]
+    fn restore_legacy_file_into_only_the_selected_session() {
+        let path = test_path("legacy-save");
+        let saved = Dungeon::new_game(532);
+        let saved_ui = UiState::new();
+        let other = Dungeon::new_game(334);
+        let other_ui = UiState::new();
+        let restored = Dungeon::new_game(842);
+        let restored_ui = UiState::new();
+        let old_item = restored.player.pack()[0];
+        restored.set_file_name(path.to_str().unwrap().to_owned());
+        saved.set_max_depth(12);
+        saved.set_no_food(4);
+        saved_ui.set_huh_string("saved message");
+        other.set_max_depth(9);
+        other.set_no_food(2);
+        other_ui.set_huh_string("other message");
+        let before = ron::to_string(&build_snapshot(&other, &other_ui)).unwrap();
+
+        let mut original = Vec::new();
+        write_save_data(&mut original, &build_snapshot(&saved, &saved_ui)).unwrap();
+        let legacy = String::from_utf8(original)
+            .unwrap()
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("repeat_command:"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(&path, legacy).unwrap();
+
+        restore_into("-r", &restored, &restored_ui).unwrap();
+        assert!(!path.exists());
+        assert_eq!(restored.file_name(), path.to_str().unwrap());
+        assert_eq!(restored.max_depth(), 12);
+        assert_eq!(restored.no_food(), 4);
+        assert_eq!(restored.player.pos(), saved.player.pos());
+        assert_eq!(restored.player.stats(), saved.player.stats());
+        assert!(!restored.objects.contains(old_item));
+        assert_eq!(restored_ui.huh_string(), "saved message");
+        assert_eq!(
+            ron::to_string(&build_snapshot(&other, &other_ui)).unwrap(),
+            before
+        );
+    }
+
+    #[test]
+    fn dead_save_is_rejected_before_touching_live_state_or_file() {
+        let path = test_path("dead-save");
+        let dungeon = Dungeon::new_game(989);
+        let ui = UiState::new();
+        let before = build_snapshot(&dungeon, &ui);
+        let mut dead = before.clone();
+        dead.player.t_stats.hit_points = 0;
+        persist_snapshot(&path, &dead, true).unwrap();
+
+        let result = restore_into(path.to_str().unwrap(), &dungeon, &ui);
+        assert!(matches!(result, Err(RestoreError::DeadPlayer { .. })));
+        assert_eq!(
+            dungeon.player.stats().hit_points,
+            before.player.t_stats.hit_points
+        );
+        assert_eq!(dungeon.file_name(), before.file_name);
+        assert!(path.exists());
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn save_only_replaces_a_destination_when_confirmed() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let path = test_path("overwrite-save");
+        let snapshot = build_snapshot(&Dungeon::new_game(532), &UiState::new());
+        fs::write(&path, b"existing save").unwrap();
+
+        let result = persist_snapshot(&path, &snapshot, false);
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&path).unwrap(), b"existing save");
+        persist_snapshot(&path, &snapshot, true).unwrap();
+        assert!(fs::read(&path).unwrap().starts_with(RON_MAGIC));
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o400
+        );
+        fs::remove_file(path).unwrap();
     }
 }

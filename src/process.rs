@@ -59,14 +59,6 @@ pub(crate) fn reset_game_signals() {
     }
 }
 
-pub(crate) fn ignore_signals_for_autosave() {
-    #[cfg(unix)]
-    for signal in 0..32 {
-        // SAFETY: SIG_IGN is a valid disposition. The OS rejects unsupported signals.
-        unsafe { libc::signal(signal, libc::SIG_IGN) };
-    }
-}
-
 pub(crate) fn real_user_id() -> u32 {
     // SAFETY: getuid takes no arguments and returns the real user ID.
     unsafe { libc::getuid() }

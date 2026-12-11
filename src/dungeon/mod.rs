@@ -7,8 +7,6 @@
 //! [`crate::level`].
 
 use std::sync::atomic::{AtomicI32, AtomicU64, AtomicU8, Ordering};
-use std::fs::File;
-use std::path::Path;
 use std::sync::{LazyLock, Mutex, RwLock};
 
 use glam::IVec2;
@@ -26,6 +24,12 @@ mod presence;
 
 pub use monster_list::{MonsterId, MonsterList};
 pub use monster_map::MonsterMap;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RunEnd {
+    Death(u8),
+    Victory,
+}
 
 /// Paired lamp position/room history. Accesses return copies, never guards.
 pub struct LampHistory(Mutex<(IVec2, Option<usize>)>);
@@ -57,6 +61,7 @@ impl Default for LampHistory {
 /// same scoped-closure access pattern (see [`Dungeon::with_level`]).
 pub struct Dungeon {
     playing: AtomicU8,
+    run_end: Mutex<Option<RunEnd>>,
     pub(crate) visibility_generation: AtomicU64,
     wizard_mode: AtomicI32,
     pub(crate) arm_info: RwLock<[crate::game::globals::ObjInfo; 8]>,
@@ -77,8 +82,6 @@ pub struct Dungeon {
     see_floor: AtomicU8,
     tombstone: AtomicU8,
     pub lamp_history: LampHistory,
-    /// Open-once score resource, never retained across UI or lock callbacks.
-    score_file: Mutex<Option<File>>,
     /// Saved seed metadata, not the live generator state.
     seed_metadata: AtomicI32,
     /// Stored numeric option; not an inventory renderer mode.
@@ -189,6 +192,7 @@ impl Dungeon {
     pub const fn empty() -> Self {
         Self {
             playing: AtomicU8::new(1),
+            run_end: Mutex::new(None),
             visibility_generation: AtomicU64::new(u64::MAX),
             wizard_mode: AtomicI32::new(0),
             arm_info: RwLock::new(crate::game::globals::ARM_INFO_DEFAULTS),
@@ -209,7 +213,6 @@ impl Dungeon {
             see_floor: AtomicU8::new(1),
             tombstone: AtomicU8::new(1),
             lamp_history: LampHistory::new(),
-            score_file: Mutex::new(None),
             seed_metadata: AtomicI32::new(0),
             inventory_display_index: AtomicI32::new(0),
             scheduler: crate::daemon::Scheduler::new(),
@@ -237,6 +240,27 @@ impl Dungeon {
 
     pub fn playing(&self) -> bool { self.playing.load(Ordering::Relaxed) != 0 }
     pub fn set_playing(&self, value: bool) { self.playing.store(value as u8, Ordering::Relaxed); }
+
+    pub(crate) fn end_run(&self, end: RunEnd) {
+        let mut pending = self.run_end.lock().unwrap();
+        if !self.playing() {
+            return;
+        }
+        if matches!(end, RunEnd::Death(_)) {
+            let penalty = self.player.purse.load(Ordering::Relaxed) / 10;
+            self.player.purse.fetch_sub(penalty, Ordering::Relaxed);
+        }
+        *pending = Some(end);
+        self.set_playing(false);
+    }
+
+    pub(crate) fn take_run_end(&self) -> Option<RunEnd> {
+        self.run_end.lock().unwrap().take()
+    }
+
+    pub(crate) fn clear_run_end(&self) {
+        let _ = self.take_run_end();
+    }
 
     pub fn home(&self) -> String {
         self.home.read().unwrap_or_else(|p| p.into_inner()).clone()
@@ -307,17 +331,6 @@ impl Dungeon {
     /// Individual shared dependency for option editing across input callbacks.
     pub(crate) fn inventory_display_index_atomic(&self) -> &AtomicI32 {
         &self.inventory_display_index
-    }
-
-    pub(crate) fn open_score(&self, path: &Path, enabled: bool) {
-        let mut slot = self.score_file.lock().unwrap_or_else(|p| p.into_inner());
-        crate::machdep::open_score(&mut slot, path, enabled);
-    }
-
-    /// Only ordinary file I/O belongs in this closure, never output or input.
-    pub(crate) fn with_score_file<R>(&self, io: impl FnOnce(&mut File) -> R) -> Option<R> {
-        let mut slot = self.score_file.lock().unwrap_or_else(|p| p.into_inner());
-        slot.as_mut().map(io)
     }
 
     /// A snapshot of potion color assignments, empty until initialized.
@@ -759,10 +772,7 @@ mod tests {
     }
 
     #[test]
-    fn metadata_and_score_resources_are_independent() {
-        use std::io::{Read, Seek, SeekFrom, Write};
-        use std::os::unix::io::AsRawFd;
-        use std::os::unix::fs::PermissionsExt;
+    fn metadata_is_independent() {
         let first = super::Dungeon::empty();
         let second = super::Dungeon::empty();
         assert_eq!(first.seed_metadata(), 0);
@@ -773,45 +783,6 @@ mod tests {
         assert_eq!(first.inventory_display_index(), -99);
         assert_eq!(second.seed_metadata(), 0);
         assert_eq!(second.inventory_display_index(), 0);
-
-        let path = std::env::temp_dir().join(format!("rogue-score-owner-{}-{}.dat",
-            std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-        let other_path = path.with_extension("other");
-        let invalid_path = path.with_extension("missing-directory").join("scores");
-        second.open_score(&invalid_path, true);
-        assert!(second.with_score_file(|_| ()).is_none());
-        assert!(second.score_file.try_lock().is_ok());
-        first.open_score(&path, false);
-        assert!(!path.exists());
-        assert!(first.with_score_file(|_| ()).is_none());
-        first.open_score(&path, true);
-        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o664);
-        let descriptor = first.with_score_file(|file| {
-            file.write_all(b"preserved").unwrap();
-            file.as_raw_fd()
-        }).unwrap();
-        assert!(first.score_file.try_lock().is_ok());
-        assert!(second.with_score_file(|_| ()).is_none());
-        first.open_score(&other_path, true);
-        first.with_score_file(|file| {
-            assert_eq!(file.as_raw_fd(), descriptor);
-            assert_eq!(file.stream_position().unwrap(), 0);
-            let mut text = String::new();
-            file.read_to_string(&mut text).unwrap();
-            assert_eq!(text, "preserved");
-        });
-        assert!(!other_path.exists(), "already-open owner must not reopen another path");
-        second.open_score(&other_path, true);
-        second.with_score_file(|file| { file.write_all(b"other").unwrap(); });
-        assert!(second.score_file.try_lock().is_ok());
-        assert_eq!(std::fs::read(&path).unwrap(), b"preserved");
-        first.with_score_file(|file| { file.seek(SeekFrom::Start(0)).unwrap(); });
-        first.open_score(&path, false);
-        assert!(first.with_score_file(|_| ()).is_none());
-        drop(first);
-        drop(second);
-        std::fs::remove_file(path).unwrap();
-        std::fs::remove_file(other_path).unwrap();
     }
     use super::Dungeon;
 

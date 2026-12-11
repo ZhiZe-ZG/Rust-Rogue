@@ -201,6 +201,10 @@ impl UiState {
         let _ = crossterm::terminal::disable_raw_mode();
     }
 
+    pub(crate) fn redraw_terminal(&self) {
+        let _ = lock(&self.terminal).clear();
+    }
+
     pub(crate) fn render(&self) {
         if self.shutdown.load(Ordering::Relaxed) {
             return;
@@ -352,9 +356,6 @@ impl UiState {
 
     pub(crate) fn get_key_event(&self) -> Option<crossterm::event::KeyEvent> {
         use crossterm::event::{self, Event};
-
-        if self.shutdown.load(Ordering::Relaxed) {
-        }
 
         let timeout = self.input_timeout.load(Ordering::Relaxed);
         let wait = std::time::Duration::from_millis(if timeout <= 0 {

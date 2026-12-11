@@ -8,23 +8,24 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use crate::command_line_parameter::CommandLineParameter;
 use crate::config::GameConfig;
 use crate::daemon::{start_daemon, Daemon};
-use crate::dungeon::DUNGEON;
+use crate::dungeon::{RunEnd, DUNGEON};
 use crate::entity::chase::roomin;
 use crate::entity::player::MonsterFlags;
-use crate::machdep::{init_check, setup, SCOREFILE, SCOREFILE_ENABLED};
+use crate::machdep::{init_check, setup};
 use crate::options::parse_opts;
-use crate::rip::score;
-use crate::save::{restore, RestoreError};
-use crate::ui::input::{read_command, read_throw_direction, read_throw_item, readchar, show_throw_inventory, wait_for};
+use crate::save::{prompt_save, restore_into, RestoreError};
+use crate::ui::input::{read_command, read_throw_direction, read_throw_item, readchar, show_throw_inventory};
 use crate::ui::output::{self, msg_str, status};
 use crate::ui::terminal;
-use crate::turn::{TurnLoop, TurnProgress};
+use crate::turn::{ApplicationRequest, ApplicationResult, TurnLoop, TurnProgress};
 use crate::wizard::set_wizard_mode;
 use glam::IVec2;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const AFTER: i32 = 2;
 const INV_CLEAR: i32 = 2;
+mod scoreboard;
+pub use scoreboard::score;
 static EXIT_ON_INTERRUPT: AtomicBool = AtomicBool::new(false);
 static REQUESTED_EXIT: AtomicI32 = AtomicI32::new(-1);
 
@@ -123,8 +124,10 @@ fn suspend_terminal() {
 
     let old_cursor = terminal::UI.cursor_pos();
     output::flush_now();
+    let _ = crossterm::terminal::disable_raw_mode();
     let _ = std::io::stdout().flush();
     let _ = signal_hook::low_level::emulate_default_handler(SIGTSTP);
+    let _ = crossterm::terminal::enable_raw_mode();
     terminal::UI.raw();
     output::refresh();
     terminal::UI.move_cursor(old_cursor);
@@ -211,6 +214,33 @@ pub fn main_loop_step() {
                 show_throw_inventory(&DUNGEON);
                 turns.advance()
             }
+            TurnProgress::AwaitingApplication(request) => {
+                let result = match request {
+                    ApplicationRequest::Save => {
+                        let snapshot = turns.save_snapshot().expect("save request has a snapshot");
+                        prompt_save(snapshot)
+                    }
+                    ApplicationRequest::Shell => {
+                        run_shell();
+                        ApplicationResult::ShellReturned
+                    }
+                    ApplicationRequest::Quit => {
+                        if confirm_quit(true) {
+                            ApplicationResult::QuitConfirmed
+                        } else {
+                            ApplicationResult::QuitCancelled
+                        }
+                    }
+                };
+                turns.resume_application(result).expect("matching application response")
+            }
+            TurnProgress::RunEnded(end) => {
+                match end {
+                    RunEnd::Death(monster) => crate::rip::show_death(monster),
+                    RunEnd::Victory => crate::rip::show_victory(),
+                }
+                break;
+            }
             TurnProgress::ActionComplete | TurnProgress::TurnComplete => turns.advance(),
             TurnProgress::Finished => break,
         };
@@ -258,6 +288,15 @@ mod lifecycle_tests {
 ///
 /// Uses dungeon-owned purse/repeat state, to_death, and UI message position.
 pub fn quit(from_command: bool) {
+    if confirm_quit(from_command) {
+        request_exit(0);
+    } else {
+        DUNGEON.command_state.count.store(0, Ordering::Relaxed);
+        DUNGEON.command_state.to_death.store(0, Ordering::Relaxed);
+    }
+}
+
+fn confirm_quit(from_command: bool) -> bool {
     /*
      * Reset the signal in case we got here via an interrupt
      */
@@ -274,7 +313,7 @@ pub fn quit(from_command: bool) {
         output::refresh();
         EXIT_ON_INTERRUPT.store(true, Ordering::Relaxed);
         score(DUNGEON.player.purse.load(Ordering::Relaxed), 1, 0);
-        request_exit(0);
+        true
     } else {
         crate::ui::terminal::UI.move_cursor(IVec2::new(0, 0));
         crate::ui::terminal::UI.clear_to_end_of_line();
@@ -282,8 +321,7 @@ pub fn quit(from_command: bool) {
         crate::ui::terminal::UI.move_cursor(old_cursor);
         output::refresh();
         crate::ui::terminal::UI.set_mpos(0);
-        DUNGEON.command_state.count.store(0, Ordering::Relaxed);
-        DUNGEON.command_state.to_death.store(0, Ordering::Relaxed);
+        false
     }
 }
 
@@ -292,14 +330,19 @@ pub fn quit(from_command: bool) {
 ///
 /// Uses globals: after.
 pub fn shell() {
+    DUNGEON.command_state.after.store(0, Ordering::Relaxed);
+    run_shell();
+}
+
+fn run_shell() {
     /*
      * Set the terminal back to original mode
      */
     crate::ui::terminal::UI.move_cursor(IVec2::new(0, GameConfig::SCREEN_LINES - 1));
     output::refresh();
     output::flush_now();
+    terminal::UI.deinit_terminal();
     let _ = std::io::stdout().write_all(b"\n");
-    DUNGEON.command_state.after.store(0, Ordering::Relaxed);
     let _ = std::io::stdout().flush();
     /*
      * Fork and do a shell
@@ -312,8 +355,15 @@ pub fn shell() {
 
     print!("\n[Press return to continue]");
     let _ = std::io::stdout().flush();
-    terminal::UI.raw();
-    wait_for('\n');
+    let _ = crossterm::terminal::enable_raw_mode();
+    while let Some(key) = terminal::UI.get_key_event() {
+        if key.code == crossterm::event::KeyCode::Enter {
+            break;
+        }
+    }
+    terminal::UI.init_terminal();
+    terminal::UI.redraw_terminal();
+    output::flush_now();
 }
 
 // ─── Entry point ──────────────────────────────────────────────────────────────
@@ -353,7 +403,7 @@ fn run_startup(parameter: CommandLineParameter) -> Result<i32, StartupError> {
     init_identity(had_options);
     DUNGEON.seed_game(choose_seed(seed_arg));
 
-    DUNGEON.open_score(std::path::Path::new(SCOREFILE), SCOREFILE_ENABLED);
+    scoreboard::open();
     crate::process::drop_privileges().map_err(|error| StartupError::PrivilegeDrop {
         operation: error.operation,
         source: error.source,
@@ -362,7 +412,10 @@ fn run_startup(parameter: CommandLineParameter) -> Result<i32, StartupError> {
 
     init_check();
     if let Some(save_file) = restore_target {
-        restore(&save_file).map_err(StartupError::Restore)?;
+        restore_into(&save_file, &DUNGEON, &terminal::UI).map_err(StartupError::Restore)?;
+        setup();
+        msg_str(&format!("file name: {}", DUNGEON.file_name()));
+        main_loop_step();
         return Ok(requested_exit_code().unwrap_or(0));
     }
 
