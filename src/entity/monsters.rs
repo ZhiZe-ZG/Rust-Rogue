@@ -4,7 +4,7 @@
 //!
 //! Copy monster metadata out of its lock before accessing actors or items.
 use crate::config::GameConfig;
-use crate::daemon::{fuse, lengthen, Daemon};
+use crate::daemon::Daemon;
 use crate::entity::chase::{dist, roomin, runto};
 use crate::entity::fight::set_mname;
 use crate::entity::player::DestRef;
@@ -15,7 +15,7 @@ use crate::item::rings::RingType;
 use crate::item::things::new_thing_id;
 use crate::misc::{rnd_thing, spread};
 use crate::rnd::Random;
-use crate::ui::output::{addmsg_str, flush_now, msg_str};
+use crate::ui::output::msg_str;
 use glam::IVec2;
 
 use crate::game::globals::ObjInfo;
@@ -363,12 +363,29 @@ pub fn wanderer(
 
 /// Wakes and updates an adjacent monster's pursuit behavior and special gaze logic.
 pub fn wake_monster(
-    y: i32, x: i32, random: &mut Random, dungeon: &Dungeon,
+    y: i32,
+    x: i32,
+    random: &mut Random,
+    dungeon: &Dungeon,
     monsters: &std::sync::RwLock<[MonsterInfo; 26]>,
 ) -> Option<MonsterId> {
-    let Some(id) = dungeon.monster_map.at(y as usize, x as usize) else {
-        flush_now();
+    let monster = wake_monster_in(y, x, random, dungeon, monsters, |message| {
+        msg_str(&message);
+    });
+    if monster.is_none() {
+        crate::ui::output::flush_now();
         std::process::abort();
+    }
+    monster
+}
+
+pub(crate) fn wake_monster_in(
+    y: i32, x: i32, random: &mut Random, dungeon: &Dungeon,
+    monsters: &std::sync::RwLock<[MonsterInfo; 26]>,
+    mut message: impl FnMut(String),
+) -> Option<MonsterId> {
+    let Some(id) = dungeon.monster_map.at(y as usize, x as usize) else {
+        return None;
     };
 
     let ch = dungeon.monster_list
@@ -410,17 +427,14 @@ pub fn wake_monster(
             });
             if save(VS_MAGIC, random, dungeon) == 0 {
                 if player_has(MonsterFlags::HUH, dungeon) {
-                    lengthen(Daemon::Unconfuse, spread(HUHDURATION, random));
+                    dungeon.scheduler.lengthen(Daemon::Unconfuse, spread(HUHDURATION, random));
                 } else {
-                    fuse(Daemon::Unconfuse, 0, spread(HUHDURATION, random), AFTER);
+                    dungeon.scheduler.fuse(Daemon::Unconfuse, 0, spread(HUHDURATION, random), AFTER);
                 }
                 dungeon.player.add_flag(MonsterFlags::HUH);
                 let mname_str = set_mname(id, random, dungeon, monsters);
-                addmsg_str(&mname_str);
-                if mname_str != "it" {
-                    addmsg_str("'");
-                }
-                msg_str("s gaze has confused you");
+                let apostrophe = if mname_str == "it" { "" } else { "'" };
+                message(format!("{mname_str}{apostrophe}s gaze has confused you"));
             }
         }
     }

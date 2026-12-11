@@ -31,6 +31,8 @@ The CLI is defined in [src/command_line_parameter.rs](src/command_line_parameter
 
 [The turn loop](src/turn.rs) requests typed commands and repeat-count digits from the caller. It keeps the current action budget across input waits and yields after each automatic action. The terminal and scripted tests use the same driver. Throw pauses for a direction and then a pack item. Listing inventory keeps the throw pending, and cancelling returns to command input without spending the action. Other commands still use the existing blocking prompts.
 
+Turn preparation calculates visibility and captures map updates before the terminal applies them. Applying a captured map view requires neither the dungeon nor its random generator. Legacy command messages and pagination continue through the terminal adapter.
+
 ## Rust global variable inventory
 
 This repository still has a number of process-wide Rust globals and singleton owners. They are the current refactor targets if the goal is to move away from legacy C-style global state and make state ownership more explicit.

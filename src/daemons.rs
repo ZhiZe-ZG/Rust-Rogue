@@ -341,23 +341,30 @@ pub fn visuals(random: &mut Random, jump: &std::sync::atomic::AtomicU8) {
 }
 
 pub(crate) fn visuals_in(dungeon: &Dungeon, ui: &crate::ui::terminal::UiState, random: &mut Random, jump: &std::sync::atomic::AtomicU8) {
+    hallucination_view(dungeon, random, jump).apply(ui);
+}
+
+fn hallucination_view(
+    dungeon: &Dungeon, random: &mut Random, jump: &std::sync::atomic::AtomicU8,
+) -> crate::draw::MapView {
+    let mut view = crate::draw::MapView::default();
     if dungeon.command_state.after.load(Ordering::Relaxed) == 0 || (dungeon.command_state.running.load(Ordering::Relaxed) != 0 && jump.load(Ordering::Relaxed) != 0) {
-        return;
+        return view;
     }
 
     // Change the things (objects).
     for id in dungeon.with_level(|level| level.items.clone()) {
         if let Some(pos) = dungeon.objects.with_object(id, |o| o.o_pos) {
-            if cansee(pos.y, pos.x, &DUNGEON) != 0 {
-                ui.write_glyph_at(IVec2::new(pos.x, pos.y), rnd_thing(random) as char);
+            if cansee(pos.y, pos.x, dungeon) != 0 {
+                view.write(pos, rnd_thing(random));
             }
         }
     }
 
     // Change the stairs.
     let stairs = dungeon.stairs();
-    if !dungeon.seen_stairs() && cansee(stairs.y, stairs.x, &DUNGEON) != 0 {
-        ui.write_glyph_at(stairs, rnd_thing(random) as char);
+    if !dungeon.seen_stairs() && cansee(stairs.y, stairs.x, dungeon) != 0 {
+        view.write(stairs, rnd_thing(random));
     }
 
     // Change the monsters.
@@ -370,17 +377,18 @@ pub(crate) fn visuals_in(dungeon: &Dungeon, ui: &crate::ui::terminal::UiState, r
                     Thing::Object { .. } => None,
                 })
                 .flatten();
-            if see_monst(id, &DUNGEON) != 0 {
+            if see_monst(id, dungeon) != 0 {
                 if typ == Some(MonsterType::Xeroc) && disguise != b'X' {
-                    ui.write_glyph_at(pos, rnd_thing(random) as char);
+                    view.write(pos, rnd_thing(random));
                 } else {
-                    ui.write_glyph_at(pos, crate::draw::hallucination_glyph(random));
+                    view.write(pos, crate::draw::hallucination_glyph(random) as u8);
                 }
             } else if seemonst {
-                crate::draw::write_reverse_video_cell_glyph_in(ui, pos, crate::draw::hallucination_glyph(random));
+                view.reverse(pos, crate::draw::hallucination_glyph(random) as u8);
             }
         }
     }
+    view
 }
 
 /// land:

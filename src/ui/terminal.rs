@@ -14,7 +14,7 @@
 use std::io::Write;
 #[cfg(not(test))]
 use std::sync::atomic::AtomicU32;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 use glam::IVec2;
@@ -64,7 +64,6 @@ pub(crate) struct UiState {
     reverse_video: AtomicBool,
     input_timeout: AtomicI32,
     shutdown: AtomicBool,
-    last_rendered_level: AtomicU64,
     terminal: LazyLock<Mutex<Terminal<Backend>>>,
     #[cfg(not(test))]
     pub(super) message: Mutex<MessageState>,
@@ -88,10 +87,6 @@ pub(crate) struct UiState {
 }
 
 impl UiState {
-    pub(crate) fn level_needs_render(&self, generation: u64) -> bool {
-        self.last_rendered_level.swap(generation, Ordering::Relaxed) != generation
-    }
-
     pub(crate) const fn new() -> Self {
         Self {
             mpos: AtomicI32::new(0),
@@ -106,7 +101,6 @@ impl UiState {
             reverse_video: AtomicBool::new(false),
             input_timeout: AtomicI32::new(-1),
             shutdown: AtomicBool::new(true),
-            last_rendered_level: AtomicU64::new(u64::MAX),
             terminal: LazyLock::new(|| {
                 let stdout: Box<dyn Write + Send> = Box::new(std::io::stdout());
                 let backend = CrosstermBackend::new(stdout);

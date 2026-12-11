@@ -233,13 +233,39 @@ pub(crate) fn status() {
 
 #[cfg(not(test))]
 pub(crate) fn status_in(dungeon: &crate::dungeon::Dungeon, ui: &super::terminal::UiState) {
-    let pstats = dungeon.player.stats();
-    let level = dungeon.current_depth();
-    let max_hp = pstats.max_hit_points;
-    let temp = dungeon.player.armor_value().unwrap_or(pstats.armor);
+    render_status(StatusView::capture(dungeon), ui);
+}
 
-    let hungry_state = dungeon.player.hungry_state.load(Ordering::Relaxed);
-    let purse = dungeon.player.purse.load(Ordering::Relaxed);
+#[cfg(not(test))]
+struct StatusView {
+    stats: crate::entity::player::Stats,
+    depth: i32,
+    armor: i32,
+    hunger: i32,
+    gold: i32,
+    max_strength: u32,
+}
+
+#[cfg(not(test))]
+impl StatusView {
+    fn capture(dungeon: &crate::dungeon::Dungeon) -> Self {
+        let stats = dungeon.player.stats();
+        Self {
+            depth: dungeon.current_depth(),
+            armor: dungeon.player.armor_value().unwrap_or(stats.armor),
+            hunger: dungeon.player.hungry_state.load(Ordering::Relaxed),
+            gold: dungeon.player.purse.load(Ordering::Relaxed),
+            max_strength: dungeon.player.max_stats().strength,
+            stats,
+        }
+    }
+}
+
+#[cfg(not(test))]
+fn render_status(view: StatusView, ui: &UiState) {
+    let StatusView { stats: pstats, depth: level, armor: temp, hunger: hungry_state,
+        gold: purse, max_strength } = view;
+    let max_hp = pstats.max_hit_points;
     let stat_msg = ui.stat_msg_enabled();
 
     if ui.status_hp.load(Ordering::Relaxed) == pstats.hit_points
@@ -277,7 +303,6 @@ pub(crate) fn status_in(dungeon: &crate::dungeon::Dungeon, ui: &super::terminal:
 
     let hpwidth = ui.hp_width.load(Ordering::Relaxed);
     let s_arm = ui.status_armor.load(Ordering::Relaxed);
-    let max_stats = dungeon.player.max_stats();
     let state_name = STATE_NAMES
         .get(hungry_state.max(0) as usize)
         .copied()
@@ -292,7 +317,7 @@ pub(crate) fn status_in(dungeon: &crate::dungeon::Dungeon, ui: &super::terminal:
             pstats.hit_points,
             max_hp,
             pstats.strength,
-            max_stats.strength,
+            max_strength,
             10 - s_arm,
             pstats.level,
             pstats.experience,
@@ -308,7 +333,7 @@ pub(crate) fn status_in(dungeon: &crate::dungeon::Dungeon, ui: &super::terminal:
             pstats.hit_points,
             max_hp,
             pstats.strength,
-            max_stats.strength,
+            max_strength,
             10 - s_arm,
             pstats.level,
             pstats.experience,

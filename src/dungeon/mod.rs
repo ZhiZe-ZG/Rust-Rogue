@@ -6,7 +6,7 @@
 //! driving the room/passage generation and population passes owned by
 //! [`crate::level`].
 
-use std::sync::atomic::{AtomicI32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU64, AtomicU8, Ordering};
 use std::fs::File;
 use std::path::Path;
 use std::sync::{LazyLock, Mutex, RwLock};
@@ -57,6 +57,7 @@ impl Default for LampHistory {
 /// same scoped-closure access pattern (see [`Dungeon::with_level`]).
 pub struct Dungeon {
     playing: AtomicU8,
+    pub(crate) visibility_generation: AtomicU64,
     wizard_mode: AtomicI32,
     pub(crate) arm_info: RwLock<[crate::game::globals::ObjInfo; 8]>,
     pub(crate) pot_info: RwLock<[crate::game::globals::ObjInfo; 14]>,
@@ -188,6 +189,7 @@ impl Dungeon {
     pub const fn empty() -> Self {
         Self {
             playing: AtomicU8::new(1),
+            visibility_generation: AtomicU64::new(u64::MAX),
             wizard_mode: AtomicI32::new(0),
             arm_info: RwLock::new(crate::game::globals::ARM_INFO_DEFAULTS),
             pot_info: RwLock::new(crate::game::globals::POT_INFO_DEFAULTS),

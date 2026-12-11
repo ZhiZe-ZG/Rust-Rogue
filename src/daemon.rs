@@ -27,16 +27,15 @@ const EMPTY: i32 = 0;
 const DAEMON: i32 = -1;
 const MAXDAEMONS: usize = 20;
 
-pub(crate) fn render_current_level_in(dungeon: &Dungeon, ui: &UiState, random: &mut Random) {
-    let generation = dungeon.with_level(|level| level.generation());
-    if ui.level_needs_render(generation) {
+pub(crate) fn update_level_view(dungeon: &Dungeon, ui: &UiState, random: &mut Random) {
+    let view = crate::draw::update_level_visibility(dungeon, random);
+    present_level_view(dungeon, ui, view);
+}
+
+pub(crate) fn present_level_view(dungeon: &Dungeon, ui: &UiState, view: Option<crate::draw::MapView>) {
+    if let Some(view) = view {
         ui.clear();
-        let hero = dungeon.player.pos();
-        crate::draw::enter_room_in(dungeon, ui, hero, random);
-        if dungeon.player.has_flag(crate::entity::player::MonsterFlags::SEEMONST) {
-            crate::item::potions::turn_see(false as u8, random, dungeon);
-        }
-        ui.write_glyph_at(hero, '@');
+        view.show(ui);
         crate::ui::output::refresh_in(ui);
     }
     crate::ui::output::status_in(dungeon, ui);
@@ -123,9 +122,11 @@ impl Daemon {
             Daemon::Unsee => crate::daemons::unsee_in(dungeon, ui),
             Daemon::Sight => crate::daemons::sight_in(dungeon, ui, random),
             Daemon::Visuals => crate::daemons::visuals_in(dungeon, ui, random, dungeon.jump_atomic()),
-            Daemon::UiRender => render_current_level_in(dungeon, ui, random),
+            Daemon::UiRender => update_level_view(dungeon, ui, random),
             Daemon::TurnSee => {
-                let _ = crate::item::potions::turn_see(arg as u8, random, dungeon);
+                let mut view = crate::draw::MapView::default();
+                crate::item::potions::update_monster_detection(arg as u8, random, dungeon, &mut view);
+                view.apply(ui);
             }
             Daemon::ComeDown => crate::daemons::come_down_in(dungeon, ui),
             Daemon::Land => crate::daemons::land_in(dungeon, ui),

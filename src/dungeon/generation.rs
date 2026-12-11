@@ -8,10 +8,9 @@
 use glam::IVec2;
 
 use crate::config::GameConfig;
-use crate::draw::winat;
-use crate::entity::monsters::wake_monster;
+use crate::draw::winat_in;
+use crate::entity::monsters::wake_monster_in;
 use crate::entity::player::MonsterFlags;
-use crate::game;
 use crate::rnd::Random;
 use crate::structure::Room;
 
@@ -39,11 +38,19 @@ impl Dungeon {
 
     /// Wake monsters in a room when it becomes visible.
     pub fn door_open(&self, room: Option<usize>, random: &mut Random) {
-        if game::room_gone(room) {
+        self.wake_room(room, random, |message| {
+            crate::ui::output::msg_str(&message);
+        });
+    }
+
+    pub(crate) fn wake_room(
+        &self, room: Option<usize>, random: &mut Random, mut message: impl FnMut(String),
+    ) {
+        if self.with_level(|level| level.room_gone(room)) {
             return;
         }
 
-        let (pos, size) = match game::room_bounds(room) {
+        let (pos, size) = match self.with_level(|level| level.room_bounds(room)) {
             Some(b) => b,
             None => return,
         };
@@ -51,13 +58,14 @@ impl Dungeon {
         let x_end = pos.x + size.x;
         for y in pos.y..y_end {
             for x in pos.x..x_end {
-                if winat(y, x).is_ascii_uppercase() {
-                    wake_monster(
+                if winat_in(self, y, x).is_ascii_uppercase() {
+                    wake_monster_in(
                         y,
                         x,
                         random,
                         self,
                         &self.monster_info,
+                        &mut message,
                     );
                 }
             }

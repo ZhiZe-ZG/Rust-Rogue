@@ -618,6 +618,8 @@ fn resolve_static_str<'a>(value: &str, table: &'a [&'a str]) -> &'a str {
 fn apply_snapshot(dungeon: &Dungeon, ui: &UiState, s: GameSnapshot) {
     use crate::game::globals::*;
 
+    dungeon.visibility_generation.store(u64::MAX, Ordering::Relaxed);
+
     // ── boolean/char flags ──────────────────────────────────────────────
     dungeon.command_state.after.store(s.after as u8, Ordering::Relaxed);
     dungeon.command_state.again.store(s.again as u8, Ordering::Relaxed);

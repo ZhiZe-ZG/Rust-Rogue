@@ -4,6 +4,7 @@
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 /// Owns the live generator state for one game.
+#[cfg_attr(test, derive(Clone))]
 pub struct Random {
     state: StdRng,
 }

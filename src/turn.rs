@@ -298,12 +298,15 @@ impl<'a> TurnLoop<'a> {
         let ui = self.ui;
         let state = &dungeon.command_state;
         state.again.store(0, Ordering::Relaxed);
+        let update_level = || {
+            let view = crate::draw::update_level_visibility(dungeon, &mut dungeon.random.lock().unwrap());
+            crate::daemon::present_level_view(dungeon, ui, view);
+        };
         // A level transition may retry this action before after-turn effects run.
-        crate::daemon::render_current_level_in(dungeon, ui, &mut dungeon.random.lock().unwrap());
+        update_level();
         let look = |wakeup| {
-            crate::draw::look_in(
+            let view = crate::draw::update_visibility(
                 dungeon,
-                ui,
                 wakeup,
                 &mut dungeon.random.lock().unwrap(),
                 dungeon.see_floor_atomic(),
@@ -313,6 +316,7 @@ impl<'a> TurnLoop<'a> {
                 &state.runch,
                 &dungeon.lamp_history,
             );
+            view.show(ui);
         };
         if state.has_hit.load(Ordering::Relaxed) != 0 {
             look(0);
@@ -323,7 +327,7 @@ impl<'a> TurnLoop<'a> {
         if state.running.load(Ordering::Relaxed) == 0 {
             state.door_stop.store(0, Ordering::Relaxed);
         }
-        crate::daemon::render_current_level_in(dungeon, ui, &mut dungeon.random.lock().unwrap());
+        update_level();
         ui.move_cursor(dungeon.player.pos());
         if dungeon.jump_atomic().load(Ordering::Relaxed) == 0
             || (state.running.load(Ordering::Relaxed) == 0

@@ -523,6 +523,15 @@ pub fn invis_on(dungeon: &Dungeon) {
 /// turn_see:
 /// Put on or off seeing monsters on this level.
 pub fn turn_see(turn_off: u8, random: &mut Random, dungeon: &Dungeon) -> u8 {
+    let mut view = crate::draw::MapView::default();
+    let result = update_monster_detection(turn_off, random, dungeon, &mut view);
+    view.apply(&crate::ui::terminal::UI);
+    result
+}
+
+pub(crate) fn update_monster_detection(
+    turn_off: u8, random: &mut Random, dungeon: &Dungeon, view: &mut crate::draw::MapView,
+) -> u8 {
     let mut add_new = 0;
 
     for id in dungeon.monster_list.ids() {
@@ -540,7 +549,7 @@ pub fn turn_see(turn_off: u8, random: &mut Random, dungeon: &Dungeon) -> u8 {
             let can_see = see_monst(id, dungeon) != 0;
             if turn_off != 0 {
                 if !can_see {
-                    crate::draw::write_cell_glyph(pos, oldch as char);
+                    view.write(pos, oldch);
                 }
             } else {
                 let glyph = if !player_has(MonsterFlags::HALU, dungeon) {
@@ -549,9 +558,9 @@ pub fn turn_see(turn_off: u8, random: &mut Random, dungeon: &Dungeon) -> u8 {
                     crate::draw::hallucination_glyph(random)
                 };
                 if can_see {
-                    crate::draw::write_cell_glyph(pos, glyph);
+                    view.write(pos, glyph as u8);
                 } else {
-                    crate::draw::write_reverse_video_cell_glyph(pos, glyph);
+                    view.reverse(pos, glyph as u8);
                     add_new += 1;
                 }
             }
